@@ -34,11 +34,12 @@ type App struct {
 	Auth    *admin.Auth
 	Log     *slog.Logger
 
-	metrics *monitor.Metrics
-	mu      sync.Mutex
-	servers map[string]*listener
-	retired map[*http.Server]struct{}
-	closed  bool
+	metrics  *monitor.Metrics
+	upstream *naparnik.Client
+	mu       sync.Mutex
+	servers  map[string]*listener
+	retired  map[*http.Server]struct{}
+	closed   bool
 }
 
 // New создаёт приложение и открывает хранилище.
@@ -63,16 +64,17 @@ func New(cfg *config.Config, log *slog.Logger) (*App, error) {
 		return current.UpstreamBase, current.RequestTimeout.D()
 	})
 	a := &App{
-		Cfg:     runtime,
-		Store:   st,
-		Cipher:  cipher,
-		Engine:  gateway.New(client, st, runtime),
-		Monitor: monitor.New(st, client, cipher, runtime, log),
-		Auth:    admin.NewAuth(st, masterKey),
-		Log:     log,
-		metrics: monitor.NewMetrics(),
-		servers: map[string]*listener{},
-		retired: map[*http.Server]struct{}{},
+		Cfg:      runtime,
+		Store:    st,
+		Cipher:   cipher,
+		Engine:   gateway.New(client, st, runtime),
+		Monitor:  monitor.New(st, client, cipher, runtime, log),
+		Auth:     admin.NewAuth(st, masterKey),
+		Log:      log,
+		metrics:  monitor.NewMetrics(),
+		upstream: client,
+		servers:  map[string]*listener{},
+		retired:  map[*http.Server]struct{}{},
 	}
 	a.Engine.Log = log
 	a.Engine.ObserveRequest = a.metrics.ObserveRequest
@@ -115,6 +117,7 @@ func (a *App) AdminHandler() http.Handler {
 		ResetAllSessions: a.Engine.ResetAllSessions,
 		Cipher:           a.Cipher,
 		Monitor:          a.Monitor,
+		Upstream:         a.upstream,
 		Cfg:              a.Cfg,
 		Log:              a.Log,
 		Auth:             a.Auth,

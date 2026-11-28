@@ -173,6 +173,29 @@ func TestBulkResetCanBeCanceledWhileWaitingForAnActiveTurn(t *testing.T) {
 	gate.Release(1)
 }
 
+func TestRequestTraceMeasuresCanceledQueue(t *testing.T) {
+	e := &Engine{locks: map[string]*keyLock{}}
+	gate := e.activeSessions()
+	if !gate.TryAcquire(sessionGateCapacity) {
+		t.Fatal("could not hold session gate")
+	}
+	defer gate.Release(sessionGateCapacity)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	trace := &store.RequestTrace{}
+	_, err := e.Execute(ctx, Input{
+		Key: "fixture", SessionID: "queued", Turns: []Turn{{Role: RoleUser, Text: "question"}},
+		Trace: trace,
+		OnQueued: func() {
+			time.AfterFunc(20*time.Millisecond, cancel)
+		},
+	})
+	if !errors.Is(err, context.Canceled) || trace.QueueMS == 0 || trace.EngineMS < trace.QueueMS ||
+		trace.FirstPacketMS != nil || trace.FirstReplyMS != nil || trace.Dialog != "" {
+		t.Fatalf("canceled queue: err=%v, trace=%+v", err, trace)
+	}
+}
+
 func TestAuthHonorsTokenProtocols(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))

@@ -55,6 +55,15 @@ func FromGemini(r *http.Request) string {
 
 // Resolve проверяет токен и возвращает принципала.
 func (a *Auth) Resolve(ctx context.Context, plain string, protocols ...string) (*Principal, error) {
+	principal, err := a.Check(ctx, plain, protocols...)
+	if err == nil {
+		a.Store.TouchToken(ctx, principal.Token.ID)
+	}
+	return principal, err
+}
+
+// Check проверяет токен без изменения времени его последнего использования.
+func (a *Auth) Check(ctx context.Context, plain string, protocols ...string) (*Principal, error) {
 	plain = strings.TrimSpace(plain)
 	if plain == "" {
 		return nil, NewError(http.StatusUnauthorized, "no_token", "Не передан токен доступа. Укажите его как API-ключ.")
@@ -84,6 +93,5 @@ func (a *Auth) Resolve(ctx context.Context, plain string, protocols ...string) (
 	if keyInfo.Disabled {
 		return nil, NewError(http.StatusPaymentRequired, "no_active_tariff", "Ключ Напарника отключён в админке.")
 	}
-	a.Store.TouchToken(ctx, tok.ID)
 	return &Principal{Token: tok, Key: key}, nil
 }

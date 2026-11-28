@@ -25,6 +25,7 @@ const token = "review-local-test-token"
 
 type fixture struct {
 	gateway       http.Handler
+	store         *store.Store
 	conversations atomic.Int64
 }
 
@@ -76,6 +77,7 @@ func newFixture(t *testing.T, mode string, packets ...string) *fixture {
 		t.Fatal(err)
 	}
 	f.gateway = a.GatewayHandler()
+	f.store = a.Store
 	return f
 }
 
@@ -121,7 +123,33 @@ func TestSmokeAdapters(t *testing.T) {
 					}
 				})
 			}
+			entries := waitForLogEntries(t, f.store, 8)
+			for _, entry := range entries {
+				trace := entry.Trace
+				if trace == nil || trace.Dialog != "new" || trace.FirstPacketMS == nil || trace.FirstReplyMS == nil ||
+					*trace.FirstPacketMS > *trace.FirstReplyMS || *trace.FirstReplyMS > trace.EngineMS {
+					t.Errorf("missing or inconsistent trace for %s: %+v", entry.Protocol, trace)
+				}
+			}
 		})
+	}
+}
+
+func waitForLogEntries(t *testing.T, st *store.Store, want int) []store.LogEntry {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		entries, count, err := st.QueryLog(t.Context(), store.LogFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count == want {
+			return entries
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("journal contains %d requests, want %d", count, want)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -197,6 +225,10 @@ func TestRegressionTruncatedUpstreamIsNotSuccessful(t *testing.T) {
 	w := request(f.gateway, "POST", "/v1/chat/completions", chat, token, "truncated")
 	if w.Code != 502 {
 		t.Fatalf("truncated upstream got %d, want 502: %s", w.Code, w.Body)
+	}
+	entry := waitForLogEntries(t, f.store, 1)[0]
+	if entry.Status != 502 || entry.Trace == nil || entry.Trace.FirstPacketMS == nil || entry.Trace.FirstReplyMS != nil {
+		t.Fatalf("failed request trace: %+v, status %d", entry.Trace, entry.Status)
 	}
 }
 

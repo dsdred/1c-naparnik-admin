@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -102,7 +103,17 @@ type LogEntry struct {
 	LatencyMS    int       `json:"latency_ms"`
 	Stream       bool      `json:"stream"`
 	// Prompt — последняя реплика пользователя (обрезается при записи).
-	Prompt string `json:"prompt"`
+	Prompt string        `json:"prompt"`
+	Trace  *RequestTrace `json:"trace,omitempty"`
+}
+
+// RequestTrace хранит измерения движка в миллисекундах. Этапы ответа отсчитываются от входа в движок.
+type RequestTrace struct {
+	QueueMS       int64  `json:"queue_ms"`
+	FirstPacketMS *int64 `json:"first_packet_ms,omitempty"`
+	FirstReplyMS  *int64 `json:"first_reply_ms,omitempty"`
+	EngineMS      int64  `json:"engine_ms"`
+	Dialog        string `json:"dialog,omitempty"`
 }
 
 // Open открывает (и при необходимости создаёт) базу.
@@ -213,7 +224,8 @@ CREATE TABLE IF NOT EXISTS request_log (
 	cached_tokens INTEGER NOT NULL DEFAULT 0,
 	latency_ms INTEGER NOT NULL DEFAULT 0,
 	stream INTEGER NOT NULL DEFAULT 0,
-	prompt TEXT NOT NULL DEFAULT ''
+	prompt TEXT NOT NULL DEFAULT '',
+	trace_json TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_log_ts ON request_log(ts);
 CREATE INDEX IF NOT EXISTS idx_log_key ON request_log(key_id, ts);
@@ -237,15 +249,20 @@ CREATE TABLE IF NOT EXISTS settings (
 	// Миграция: текст вопроса пользователя в журнале запросов.
 	// У старых записей он пустой — тогда содержимое не сохранялось.
 	_, _ = s.db.Exec(`ALTER TABLE request_log ADD COLUMN prompt TEXT NOT NULL DEFAULT ''`)
-	var pending int
-	if err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='pending_json'`).Scan(&pending); err != nil {
-		return err
-	}
-	if pending == 0 {
-		if _, err := s.db.Exec(`ALTER TABLE sessions ADD COLUMN pending_json TEXT NOT NULL DEFAULT ''`); err != nil {
-			// Another instance may have finished the migration since the first read.
-			if checkErr := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='pending_json'`).Scan(&pending); checkErr != nil || pending == 0 {
-				return err
+	for _, migration := range []struct{ check, alter string }{
+		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='pending_json'`, `ALTER TABLE sessions ADD COLUMN pending_json TEXT NOT NULL DEFAULT ''`},
+		{`SELECT count(*) FROM pragma_table_info('request_log') WHERE name='trace_json'`, `ALTER TABLE request_log ADD COLUMN trace_json TEXT NOT NULL DEFAULT ''`},
+	} {
+		var exists int
+		if err := s.db.QueryRow(migration.check).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			if _, err := s.db.Exec(migration.alter); err != nil {
+				// Другой экземпляр мог успеть применить миграцию.
+				if checkErr := s.db.QueryRow(migration.check).Scan(&exists); checkErr != nil || exists == 0 {
+					return err
+				}
 			}
 		}
 	}
@@ -793,12 +810,20 @@ func (s *Store) Samples(ctx context.Context, keyID int64, since time.Time) ([]Sa
 
 // LogRequest пишет запись журнала.
 func (s *Store) LogRequest(ctx context.Context, e LogEntry) error {
+	var trace string
+	if e.Trace != nil {
+		encoded, err := json.Marshal(e.Trace)
+		if err != nil {
+			return err
+		}
+		trace = string(encoded)
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO request_log(ts, token_id, key_id, protocol, model, status, error_type,
-		 prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, prompt)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, prompt, trace_json)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.TS.Unix(), e.TokenID, e.KeyID, e.Protocol, e.Model, e.Status, e.ErrorType,
-		e.PromptTokens, e.CompTokens, e.CachedTokens, e.LatencyMS, boolInt(e.Stream), cutRunes(e.Prompt, promptLimit))
+		e.PromptTokens, e.CompTokens, e.CachedTokens, e.LatencyMS, boolInt(e.Stream), cutRunes(e.Prompt, promptLimit), trace)
 	return err
 }
 
@@ -888,7 +913,7 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 		f.Limit = 50
 	}
 	q := `SELECT id, ts, token_id, key_id, protocol, model, status, error_type,
-	         prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, prompt
+	         prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, prompt, trace_json
 	      FROM request_log ` + where + ` ORDER BY ts DESC, id DESC`
 	params := args
 	if !f.All {
@@ -908,9 +933,16 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 		var e LogEntry
 		var ts int64
 		var stream int
+		var trace string
 		if err := rows.Scan(&e.ID, &ts, &e.TokenID, &e.KeyID, &e.Protocol, &e.Model, &e.Status, &e.ErrorType,
-			&e.PromptTokens, &e.CompTokens, &e.CachedTokens, &e.LatencyMS, &stream, &e.Prompt); err != nil {
+			&e.PromptTokens, &e.CompTokens, &e.CachedTokens, &e.LatencyMS, &stream, &e.Prompt, &trace); err != nil {
 			return nil, 0, err
+		}
+		if trace != "" {
+			var timing RequestTrace
+			if json.Unmarshal([]byte(trace), &timing) == nil {
+				e.Trace = &timing
+			}
 		}
 		e.TS = time.Unix(ts, 0)
 		e.Stream = stream != 0

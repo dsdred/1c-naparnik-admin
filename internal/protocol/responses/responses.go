@@ -77,6 +77,7 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 	}
 
 	input := gateway.Input{
+		Trace: &store.RequestTrace{},
 		Token: principal.Token, Key: principal.Key, Protocol: "responses",
 		SessionID: sessionID(r), Turns: turns, Tools: tools,
 	}
@@ -86,10 +87,12 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 	if !req.Stream {
 		reply, err := h.Engine.Execute(r.Context(), input)
 		if err != nil {
-			h.writeError(w, principal, err)
+			ge := gateway.FromError(err)
+			h.logRequest(principal, req.Model, ge.Status, ge.Code, reply, time.Since(started), false, "", input.Trace)
+			h.writeError(w, nil, err)
 			return
 		}
-		h.logRequest(principal, req.Model, 200, "", reply, time.Since(started), false, gateway.LastUserText(turns))
+		h.logRequest(principal, req.Model, 200, "", reply, time.Since(started), false, gateway.LastUserText(turns), input.Trace)
 		httpx.JSON(w, http.StatusOK, buildResponse(respID, req.Model, created, responseOutput(reply, itemID), reply.Usage))
 		return
 	}
@@ -131,13 +134,13 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 	reply, err := h.Engine.Execute(r.Context(), input)
 	if err != nil {
 		ge := gateway.FromError(err)
-		h.logRequest(principal, req.Model, ge.Status, ge.Code, nil, time.Since(started), true, gateway.LastUserText(turns))
+		h.logRequest(principal, req.Model, ge.Status, ge.Code, reply, time.Since(started), true, gateway.LastUserText(turns), input.Trace)
 		sw.Event("error", mustJSON(map[string]any{
 			"type": "error", "code": ge.Code, "message": ge.Message,
 		}))
 		return
 	}
-	h.logRequest(principal, req.Model, 200, "", reply, time.Since(started), true, gateway.LastUserText(turns))
+	h.logRequest(principal, req.Model, 200, "", reply, time.Since(started), true, gateway.LastUserText(turns), input.Trace)
 
 	// Финальный набор элементов вывода.
 	output := responseOutput(reply, itemID)
@@ -195,7 +198,7 @@ func (h *Handler) streamMode(p *gateway.Principal) string {
 func (h *Handler) writeError(w http.ResponseWriter, p *gateway.Principal, err error) {
 	ge := gateway.FromError(err)
 	if p != nil {
-		h.logRequest(p, "", ge.Status, ge.Code, nil, 0, false, "")
+		h.logRequest(p, "", ge.Status, ge.Code, nil, 0, false, "", nil)
 	}
 	httpx.JSON(w, ge.Status, map[string]any{
 		"error": map[string]any{"message": ge.Message, "type": ge.Code, "code": ge.Code},
@@ -203,14 +206,14 @@ func (h *Handler) writeError(w http.ResponseWriter, p *gateway.Principal, err er
 }
 
 func (h *Handler) logRequest(p *gateway.Principal, model string, status int, errType string,
-	reply *gateway.Reply, latency time.Duration, stream bool, prompt string) {
+	reply *gateway.Reply, latency time.Duration, stream bool, prompt string, trace *store.RequestTrace) {
 	if p == nil {
 		return
 	}
 	entry := store.LogEntry{
 		TS: time.Now(), TokenID: p.Token.ID, KeyID: p.Token.KeyID,
 		Protocol: "responses", Model: model, Status: status, ErrorType: errType,
-		LatencyMS: int(latency.Milliseconds()), Stream: stream, Prompt: prompt,
+		LatencyMS: int(latency.Milliseconds()), Stream: stream, Prompt: prompt, Trace: trace,
 	}
 	if reply != nil && reply.Usage != nil {
 		entry.PromptTokens = reply.Usage.PromptTokens

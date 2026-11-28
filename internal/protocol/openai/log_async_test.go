@@ -45,7 +45,7 @@ func TestLogRequestDoesNotBlockOnLockedDatabase(t *testing.T) {
 	p := &gateway.Principal{Token: store.Token{ID: 1, KeyID: 1}}
 
 	start := time.Now()
-	h.logRequest(p, "naparnik", 200, "", nil, time.Second, false, "вопрос")
+	h.logRequest(p, "naparnik", 200, "", nil, time.Second, false, "вопрос", nil)
 	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
 		t.Fatalf("запись журнала задержала ответ на %s", elapsed)
 	}

@@ -229,6 +229,45 @@ func TestSeriesByHourMatchesJournalInterval(t *testing.T) {
 	}
 }
 
+func TestRequestTraceMigrationKeepsExistingEntries(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `ALTER TABLE request_log DROP COLUMN trace_json`); err != nil {
+		old.Close()
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `INSERT INTO request_log(ts, status, prompt) VALUES(1, 200, 'old request')`); err != nil {
+		old.Close()
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var first int64
+	if err := st.LogRequest(ctx, LogEntry{TS: time.Unix(2, 0), Status: 200,
+		Trace: &RequestTrace{FirstPacketMS: &first, EngineMS: 15, Dialog: "new"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, total, err := st.QueryLog(ctx, LogFilter{})
+	if err != nil || total != 2 || len(entries) != 2 || entries[1].Prompt != "old request" || entries[1].Trace != nil {
+		t.Fatalf("old history was not preserved: %+v, err=%v", entries, err)
+	}
+	trace := entries[0].Trace
+	if trace == nil || trace.FirstPacketMS == nil || *trace.FirstPacketMS != 0 || trace.EngineMS != 15 {
+		t.Fatalf("zero-time packet was not preserved: %+v", trace)
+	}
+}
+
 func TestSettings(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

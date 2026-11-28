@@ -18,6 +18,7 @@ import (
 	"naparnikadmin/internal/config"
 	"naparnikadmin/internal/httpx"
 	"naparnikadmin/internal/monitor"
+	"naparnikadmin/internal/naparnik"
 	"naparnikadmin/internal/secrets"
 	"naparnikadmin/internal/store"
 )
@@ -29,6 +30,7 @@ type Server struct {
 	Store            *store.Store
 	Cipher           *secrets.Cipher
 	Monitor          *monitor.Poller
+	Upstream         *naparnik.Client
 	Cfg              *config.Runtime
 	Log              *slog.Logger
 	Auth             *Auth
@@ -76,6 +78,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 
 	mux.HandleFunc("GET /api/connect", s.connect)
+	mux.HandleFunc("POST /api/connect/check", s.checkConnection)
 
 	mux.HandleFunc("POST /api/transfer/export", s.transferExport)
 	mux.HandleFunc("POST /api/transfer/import", s.transferImport)

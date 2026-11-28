@@ -1702,6 +1702,7 @@ function openLogEntry(id) {
       <div class="row"><span class="badge ${e.status >= 400 ? 'crit' : 'ok'}">HTTP ${e.status}</span></div>
       ${e.status >= 400 ? `<p class="console-error"><strong>${esc(logErrorLabel(e))}</strong>
         ${e.error_type ? `<code>${esc(e.error_type)}</code>` : ''}</p>` : ''}
+      ${logTraceHTML(e.trace)}
       <div class="log-facts">
         ${fact('Токен', tokenLabel)}
         ${fact('Ключ', esc(key.name || '#' + e.key_id))}
@@ -1709,7 +1710,7 @@ function openLogEntry(id) {
         ${fact('Модель', esc(e.model || '—'))}
         ${fact('Входные токены', fmtNum(e.prompt_tokens))}
         ${fact('Выходные токены', fmtNum(e.completion_tokens))}
-        ${fact('Из кэша', fmtNum(e.cached_tokens))}
+        ${fact('Из кэша', fmtNum(e.cached_tokens) + (e.prompt_tokens > 0 ? ' · ' + fmtPct(e.cached_tokens / e.prompt_tokens * 100) + ' входных' : ''))}
         ${fact('Задержка', fmtLogLatency(e.latency_ms))}
       </div>
       ${token.id || key.id ? `<div class="row console-related">
@@ -1731,6 +1732,29 @@ function openLogEntry(id) {
   mountDialog(wrap, closeLogEntry);
   wrap.returnFocus = document.querySelector('[data-log-id].log-selected button') ||
     document.querySelector('.nav button[data-view="logs"]');
+}
+
+function logTraceHTML(trace) {
+  if (!trace) return `<section class="log-trace" aria-label="Этапы запроса">
+    <h3>Этапы запроса</h3>
+    <p class="muted small">Для этой записи замеров нет. Чтобы увидеть этапы, отправьте новый запрос из IDE через шлюз и откройте его в журнале.</p>
+  </section>`;
+  const dialog = { new: 'Новый диалог', reused: 'Продолжен диалог', recovered: 'Восстановлен диалог' };
+  const events = [
+    ['Первый пакет от Напарника', trace.first_packet_ms],
+    ['Первый подтверждённый фрагмент', trace.first_reply_ms],
+  ].filter(([, ms]) => ms != null).sort((a, b) => a[1] - b[1]);
+  return `<section class="log-trace" aria-label="Этапы запроса">
+    <div class="row"><h3>Этапы запроса</h3><span class="spacer"></span>
+      ${Object.hasOwn(dialog, trace.dialog) ? `<span class="badge">${dialog[trace.dialog]}</span>` : ''}
+    </div>
+    <dl>
+      <div><dt>Ожидание в очереди</dt><dd>${fmtLogLatency(trace.queue_ms)}</dd></div>
+      ${events.map(([label, ms]) => `<div><dt>${label}</dt><dd>+${fmtLogLatency(ms)}</dd></div>`).join('')}
+      <div><dt>Движок завершил обработку</dt><dd>+${fmtLogLatency(trace.engine_ms)}</dd></div>
+    </dl>
+    <p class="muted small">Время со знаком «+» отсчитывается от входа запроса в движок шлюза.</p>
+  </section>`;
 }
 
 function closeLogEntry() {
@@ -2415,9 +2439,10 @@ function connectAddrs() {
     const lanHost = (state.connect && state.connect.host) || '127.0.0.1';
     // Схему берём у слушателя: на HTTPS-порту сниппет с http:// не заработает.
     const scheme = l.cert_file && l.key_file ? 'https' : 'http';
-    const value = scheme + '://' + (anyHost ? lanHost : parts.host) + ':' + parts.port;
+    const host = anyHost ? lanHost : parts.host;
+    const value = scheme + '://' + (host.includes(':') ? '[' + host + ']' : host) + ':' + parts.port;
     if (out.some((a) => a.value === value)) return;
-    out.push({ value, label: (anyHost ? addr + ' — из локальной сети' : addr) + (scheme === 'https' ? ' (https)' : '') });
+    out.push({ value, bindAddress: addr, label: (anyHost ? addr + ' — из локальной сети' : addr) + (scheme === 'https' ? ' (https)' : '') });
   });
   if (!out.length && state.connect && state.connect.base_url) {
     out.push({ value: state.connect.base_url, label: state.connect.base_url });
@@ -2479,6 +2504,47 @@ async function connectChanged() {
 function copyConnect() {
   const cl = CONNECT_CLIENTS.find((x) => x.id === state.connectSel.client);
   if (cl) copy(cl.text(connectCtx()));
+}
+
+async function checkConnect(button) {
+  const { client, tokenId, addr } = state.connectSel;
+  const selected = connectAddrs().find((a) => a.value === addr);
+  const profile = CONNECT_CLIENTS.find((cl) => cl.id === client);
+  const result = document.getElementById('connect-check-result');
+  if (!selected?.bindAddress || !tokenId || !profile || !result) return;
+  button.disabled = true;
+  result.hidden = false;
+  result.textContent = 'Проверяем порт, токен и доступ к API…';
+  try {
+    const { checks } = await api('/api/connect/check', {
+      method: 'POST',
+      body: { listener_address: selected.bindAddress, token_id: Number(tokenId), protocol: profile.proto },
+    });
+    const current = state.connectSel;
+    if (!result.isConnected || current.client !== client || current.tokenId !== tokenId || current.addr !== addr) return;
+    const labels = { listener: 'Порт шлюза', token: 'Токен и протокол', upstream: 'API Напарника' };
+    const statuses = { ok: ['ok', 'Готово'], warning: ['warn', 'Внимание'], error: ['crit', 'Ошибка'], skip: ['', 'Пропущено'] };
+    const healthURL = selected.value + '/healthz';
+    const command = /^https?:\/\/[\w.:[\]-]+\/healthz$/i.test(healthURL)
+      ? `curl -fsS --connect-timeout 5 --max-time 10 "${healthURL}"` : '';
+    result.innerHTML = `<ul class="connect-check-list">${checks.map((check) => {
+      const [style, label] = statuses[check.status] || statuses.skip;
+      return `<li><div class="row"><strong>${esc(labels[check.stage] || check.stage)}</strong><span class="badge ${style}">${label}</span></div>
+        <p class="muted small">${esc(check.message)}</p></li>`;
+    }).join('')}</ul>
+      ${command ? `<p class="muted small">Для проверки сети и HTTPS запустите команду на компьютере с IDE. В Windows PowerShell используйте <code>curl.exe</code>.</p>
+      <div class="row connect-check-command"><code>${esc(command)}</code>
+        ${iconBtn('copy', 'Копировать команду', 'copyConnectCheckCommand(this)')}</div>`
+      : `<p class="muted small">Для проверки сети и HTTPS откройте на компьютере с IDE <code>${esc(healthURL)}</code>.</p>`}`;
+  } catch (err) {
+    if (result.isConnected) result.textContent = 'Ошибка проверки: ' + err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function copyConnectCheckCommand(button) {
+  copy(button.parentElement.querySelector('code').textContent);
 }
 
 async function renderConnect(main, revision) {
@@ -2549,6 +2615,12 @@ function paintConnect(main) {
         <label>Подключение${ddHTML('cc_addr', addrOpts, sel.addr || '', '', 'data-onchange="connectChanged"')}</label>
       </div>
       ${warnings.join('')}
+      <div class="row connect-check-actions">
+        <button type="button" class="btn primary" onclick="checkConnect(this)"
+          ${token && addrs.some((a) => a.value === sel.addr && a.bindAddress) ? '' : 'disabled'}>Проверить подключение</button>
+        <span class="muted small">Без генерации ответа</span>
+      </div>
+      <div id="connect-check-result" class="connect-check-result small" role="status" hidden></div>
       <pre class="console-snippet">${esc(cl.text(connectCtx()))}</pre>
     </section>
     </div>`;

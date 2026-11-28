@@ -110,6 +110,7 @@ type Input struct {
 	SessionID string
 	Turns     []Turn
 	Tools     []Tool
+	Trace     *store.RequestTrace
 
 	// OnText вызывается на каждое подтверждённое сообщение ассистента: финальный
 	// пакет, а не черновик. Черновики Напарник вправе отфильтровать или переписать.
@@ -249,9 +250,13 @@ func (e *Engine) ResetAllSessions(ctx context.Context) (int64, error) {
 
 // Execute прогоняет запрос через Напарника и возвращает собранный ответ.
 func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error) {
+	started := time.Now()
 	if observe := e.ObserveRequest; observe != nil {
-		start := time.Now()
-		defer func() { observe(in.Protocol, time.Since(start), reply, err) }()
+		defer func() { observe(in.Protocol, time.Since(started), reply, err) }()
+	}
+	if in.Trace != nil {
+		*in.Trace = store.RequestTrace{}
+		defer func() { in.Trace.EngineMS = time.Since(started).Milliseconds() }()
 	}
 	if strings.TrimSpace(in.Key) == "" {
 		return nil, &Error{Status: 401, Code: "no_token", Message: "у токена не настроен ключ Напарника"}
@@ -262,24 +267,40 @@ func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error
 
 	sessionKey, sticky := resolveSessionKey(in.SessionID, in.Turns)
 
-	unlock, err := e.lockSession(ctx, sessionLockKey(in.Token.ID, in.Protocol, sessionKey), in.OnQueued)
+	var queueStart time.Time
+	onWait := func() {
+		queueStart = time.Now()
+		if in.OnQueued != nil {
+			in.OnQueued()
+		}
+	}
+	var wait time.Duration
+	recordWait := func() {
+		if in.Trace != nil && !queueStart.IsZero() {
+			wait += time.Since(queueStart)
+			in.Trace.QueueMS = wait.Milliseconds()
+			queueStart = time.Time{}
+		}
+	}
+	unlock, err := e.lockSession(ctx, sessionLockKey(in.Token.ID, in.Protocol, sessionKey), onWait)
+	recordWait()
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
 	gate := e.activeSessions()
 	if !gate.TryAcquire(1) {
-		if in.OnQueued != nil {
-			in.OnQueued()
-		}
-		if err := gate.Acquire(ctx, 1); err != nil {
+		onWait()
+		err := gate.Acquire(ctx, 1)
+		recordWait()
+		if err != nil {
 			return nil, err
 		}
 	}
 	defer gate.Release(1)
 
 	ctx = e.client.PinEndpoint(ctx)
-	reply, err = e.executeLocked(ctx, in, sessionKey, sticky, false)
+	reply, err = e.executeLocked(ctx, in, sessionKey, sticky, false, started)
 	if err == nil || !conversationGone(err) || (reply != nil && len(reply.Parts) > 0) {
 		return reply, err
 	}
@@ -289,12 +310,12 @@ func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error
 	if deleteErr := e.store.DeleteSession(ctx, in.Token.ID, in.Protocol, sessionKey); deleteErr != nil {
 		return reply, err
 	}
-	return e.executeLocked(ctx, in, sessionKey, sticky, true)
+	return e.executeLocked(ctx, in, sessionKey, sticky, true, started)
 }
 
 // executeLocked выполняет запрос в уже занятой сессии. forceNew создаёт новый
 // диалог, даже если привязка есть.
-func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string, sticky, forceNew bool) (*Reply, error) {
+func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string, sticky, forceNew bool, started time.Time) (*Reply, error) {
 	cfg := e.cfg.Snapshot()
 	binding, err := e.store.GetSession(ctx, in.Token.ID, in.Protocol, sessionKey)
 	expired := err == nil && cfg.SessionTTL.D() > 0 && timeSince(binding.UpdatedAt) > cfg.SessionTTL.D()
@@ -409,6 +430,16 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 		}
 	}
 
+	if in.Trace != nil {
+		switch {
+		case recovered != nil:
+			in.Trace.Dialog = "recovered"
+		case newConversation:
+			in.Trace.Dialog = "new"
+		default:
+			in.Trace.Dialog = "reused"
+		}
+	}
 	if newConversation {
 		binding.ToolsJSON = ""
 		// В новый диалог нельзя отправить role:tool: там ещё нет реплики ассистента
@@ -456,6 +487,11 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 	// Разделитель между сообщениями ассистента тот же, что в Reply.Text/Reasoning.
 	textStarted, reasonStarted := false, false
 	appendPart := func(part Part) {
+		if in.Trace != nil && in.Trace.FirstReplyMS == nil &&
+			(part.Text != "" || part.Reasoning != "" || len(part.ToolCalls) > 0) {
+			ms := time.Since(started).Milliseconds()
+			in.Trace.FirstReplyMS = &ms
+		}
 		reply.Parts = append(reply.Parts, part)
 		if part.Reasoning != "" && in.OnReasoning != nil {
 			prefix := ""
@@ -564,7 +600,13 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 			uuid = replay[len(replay)-1].UUID
 			replay = nil
 		} else {
-			uuid, sendErr = e.send(ctx, in.Key, conversation, parent, g, wireTools, false, handle)
+			uuid, sendErr = e.send(ctx, in.Key, conversation, parent, g, wireTools, false, func(packet naparnik.Packet) {
+				if in.Trace != nil && in.Trace.FirstPacketMS == nil {
+					ms := time.Since(started).Milliseconds()
+					in.Trace.FirstPacketMS = &ms
+				}
+				handle(packet)
+			})
 		}
 		if sendErr != nil {
 			if len(acks) > 0 && interruptedStream(sendErr) {
