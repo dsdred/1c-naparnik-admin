@@ -49,3 +49,9 @@ request_timeout: 10m
 warn_percent: 80
 crit_percent: 95
 alert_webhook: ""
+# Каналы уведомлений можно настроить в админке или здесь.
+# alert_telegram_token: ""
+# alert_telegram_chat_id: "-1001234567890"
+# alert_mattermost_webhook: ""
+# alert_yandex_token: ""
+# alert_yandex_chat_id: "0/0/…"

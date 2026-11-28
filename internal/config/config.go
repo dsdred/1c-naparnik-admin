@@ -68,6 +68,11 @@ type Config struct {
 	SessionTTL         Duration   `yaml:"session_ttl" json:"session_ttl"`
 	RequestTimeout     Duration   `yaml:"request_timeout" json:"request_timeout"`
 	AlertWebhook       string     `yaml:"alert_webhook,omitempty" json:"alert_webhook,omitempty"`
+	AlertTelegramToken string     `yaml:"alert_telegram_token,omitempty" json:"-"`
+	AlertTelegramChat  string     `yaml:"alert_telegram_chat_id,omitempty" json:"alert_telegram_chat_id,omitempty"`
+	AlertMattermostURL string     `yaml:"alert_mattermost_webhook,omitempty" json:"-"`
+	AlertYandexToken   string     `yaml:"alert_yandex_token,omitempty" json:"-"`
+	AlertYandexChat    string     `yaml:"alert_yandex_chat_id,omitempty" json:"alert_yandex_chat_id,omitempty"`
 	WarnPercent        float64    `yaml:"warn_percent" json:"warn_percent"`
 	CritPercent        float64    `yaml:"crit_percent" json:"crit_percent"`
 
@@ -111,6 +116,9 @@ func Load(path string) (*Config, error) {
 	cfg.path = path
 	cfg.applyEnv()
 	cfg.normalize()
+	if err := cfg.ValidateAlertChannels(); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 

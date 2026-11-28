@@ -2,9 +2,7 @@
 package monitor
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -18,11 +16,12 @@ import (
 
 // Poller периодически снимает состояние лимитов по всем активным ключам.
 type Poller struct {
-	store  *store.Store
-	client *naparnik.Client
-	cipher *secrets.Cipher
-	cfg    *config.Runtime
-	log    *slog.Logger
+	store       *store.Store
+	client      *naparnik.Client
+	cipher      *secrets.Cipher
+	cfg         *config.Runtime
+	log         *slog.Logger
+	alertClient *http.Client
 
 	mu     sync.Mutex
 	flight map[int64]chan struct{}
@@ -33,6 +32,10 @@ type Poller struct {
 func New(st *store.Store, client *naparnik.Client, cipher *secrets.Cipher, cfg *config.Runtime, log *slog.Logger) *Poller {
 	return &Poller{
 		store: st, client: client, cipher: cipher, cfg: cfg, log: log,
+		alertClient: &http.Client{
+			Timeout:       10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		flight: map[int64]chan struct{}{}, levels: map[int64]string{},
 	}
 }
@@ -163,7 +166,7 @@ func ruUpstreamText(code, fallback string) string {
 	return fallback
 }
 
-// checkAlerts сравнивает уровень расхода с порогами и шлёт webhook при смене уровня.
+// checkAlerts отправляет уведомления при смене уровня расхода.
 func (p *Poller) checkAlerts(ctx context.Context, keyID int64, s store.Sample) {
 	cfg := p.cfg.Snapshot()
 	level := ""
@@ -177,24 +180,29 @@ func (p *Poller) checkAlerts(ctx context.Context, keyID int64, s store.Sample) {
 	prev := p.levels[keyID]
 	p.levels[keyID] = level
 	p.mu.Unlock()
-	if level == "" || level == prev || cfg.AlertWebhook == "" {
+	if level == "" || level == prev {
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"key_id": keyID, "level": level,
-		"used_5h": s.Used5h, "used_week": s.UsedWeek,
-		"threshold": map[string]float64{"warn": cfg.WarnPercent, "crit": cfg.CritPercent},
-		"time":      s.TS.UTC().Format(time.RFC3339),
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.AlertWebhook, bytes.NewReader(payload))
-	if err != nil {
-		return
+	var name string
+	if cfg.AlertTelegramToken != "" || cfg.AlertMattermostURL != "" || cfg.AlertYandexToken != "" {
+		if key, err := p.store.GetKey(ctx, keyID); err == nil {
+			name = key.Name
+		}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-	if err != nil {
-		p.log.Warn("webhook алерта не доставлен", "err", err)
-		return
+	alert := budgetAlert{keyID: keyID, keyName: name, level: level, sample: s}
+	var deliveries sync.WaitGroup
+	for _, channel := range []string{"webhook", "telegram", "mattermost", "yandex"} {
+		delivery := alertRequest(cfg, channel, alert)
+		if delivery.endpoint == "" {
+			continue
+		}
+		deliveries.Add(1)
+		go func() {
+			defer deliveries.Done()
+			if err := p.sendAlert(ctx, channel, delivery); err != nil {
+				p.log.Warn("алерт не доставлен", "channel", channel, "key_id", keyID, "err", err)
+			}
+		}()
 	}
-	_ = resp.Body.Close()
+	deliveries.Wait()
 }

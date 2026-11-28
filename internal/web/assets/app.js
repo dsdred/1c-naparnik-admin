@@ -12,6 +12,7 @@ const state = {
   connectData: null,
   connectSel: { client: 'cline', tokenId: null, addr: null },
   connectSecrets: {},
+  alertChannelId: 'telegram',
   view: 'overview',
   viewRevision: 0,
   keyID: null,
@@ -491,6 +492,7 @@ const ICONS = {
   tokens: '<path d="M4 8a2 2 0 0 1 2-2h7l6 6-7 7-8-8z"/><circle cx="8.5" cy="9.5" r="1.2"/>',
   sessions: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   logs: '<path d="M6 3h9l4 4v14H6z"/><path d="M9 12h6M9 16h6"/>',
+  alerts: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
   listeners: '<circle cx="12" cy="12" r="2.2"/><path d="M8.4 8.4a5.1 5.1 0 0 0 0 7.2M5.6 5.6a9.1 9.1 0 0 0 0 12.8"/><path d="M8.4 8.4a5.1 5.1 0 0 0 0 7.2M5.6 5.6a9.1 9.1 0 0 0 0 12.8" transform="translate(24 0) scale(-1 1)"/>',
   settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   connect: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/>',
@@ -506,7 +508,7 @@ const LOGO = `<span class="brand-logo" aria-hidden="true">
 </span>`;
 
 const VIEWS = [
-  { group: 'Мониторинг', items: [['overview', 'Обзор'], ['keys', 'Ключи'], ['tokens', 'Токены']] },
+  { group: 'Мониторинг', items: [['overview', 'Обзор'], ['keys', 'Ключи'], ['tokens', 'Токены'], ['alerts', 'Уведомления']] },
   { group: 'Активность', items: [['sessions', 'Сессии'], ['logs', 'Журнал']] },
   { group: 'Система', items: [['listeners', 'Слушатели'], ['settings', 'Настройки'], ['connect', 'Подключение']] },
 ];
@@ -515,6 +517,13 @@ function navButton(id, title) {
   return `<button data-view="${id}" onclick="go('${id}')">
     <svg viewBox="0 0 24 24" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[id] || ''}</svg>
     <span>${title}</span>
+  </button>`;
+}
+
+function consoleChoiceButton(choice, selected, handler, panelId = '') {
+  return `<button type="button" class="console-client" data-choice="${choice.id}" aria-pressed="${selected}"
+      ${panelId ? `aria-controls="${panelId}"` : ''} onclick="${handler}(this.dataset.choice)">
+    <span>${esc(choice.name)}</span><span class="console-choice-indicator" aria-hidden="true">›</span>
   </button>`;
 }
 
@@ -559,6 +568,7 @@ async function go(view) {
     else if (view === 'tokens') await renderTokens(main, revision);
     else if (view === 'sessions') await renderSessions(main, revision);
     else if (view === 'logs') await renderLogs(main, revision);
+    else if (view === 'alerts') await renderAlerts(main, revision);
     else if (view === 'listeners') await renderListeners(main, revision);
     else if (view === 'settings') await renderSettings(main, revision);
     else if (view === 'connect') await renderConnect(main, revision);
@@ -2031,8 +2041,8 @@ async function renderSettings(main, revision) {
       </div>
     </section>
 
-    <section class="card console-panel">
-      <h2>Мониторинг и алерты ${infoBtn('Опрос бюджетов ключей и уведомления о расходе лимита. Период вводится числом с единицей: 30s, 5m, 1h (минимум 30s). Применяется после перезапуска сервиса.', 'Про мониторинг')}</h2>
+    <section class="card console-panel settings-monitoring">
+      <h2>Мониторинг и алерты ${infoBtn('Опрос бюджетов ключей и уведомления при смене уровня расхода. Период вводится числом с единицей: 30s, 5m, 1h (минимум 30s).', 'Про мониторинг')}</h2>
       <div class="console-settings-fields">
         <label>Период опроса бюджета
           <input id="s_poll" value="${esc(s.budget_poll_interval)}" placeholder="например, 5m"
@@ -2044,10 +2054,8 @@ async function renderSettings(main, revision) {
         <label>Порог критический, %
           <input id="s_crit" type="number" min="1" max="100" value="${s.crit_percent}">
         </label>
-        <label>Webhook алертов
-          <input id="s_hook" value="${esc(s.alert_webhook || '')}" placeholder="https://...">
-        </label>
       </div>
+      <button type="button" class="console-link" onclick="go('alerts')">Каналы уведомлений</button>
     </section>
     <section class="card console-panel">
       <h2>Хранение журнала ${infoBtn('Введите 0, чтобы очистить весь журнал. Удаление требует подтверждения.', 'Про хранение журнала')}</h2>
@@ -2061,6 +2069,176 @@ async function renderSettings(main, revision) {
   main.querySelectorAll('[id^="s_"]').forEach((field) => field.addEventListener('input', updateSettingsDirty));
 }
 
+/* ---------- уведомления ---------- */
+
+const ALERT_CHANNELS = [
+  {
+    id: 'telegram', name: 'Telegram',
+    help: 'Добавьте бота в чат или дайте ему право публиковать сообщения в канале.',
+    fields: [
+      { key: 'alert_telegram_token', id: 's_telegram', label: 'Токен бота', placeholder: '123456:…', secret: true },
+      { key: 'alert_telegram_chat_id', id: 's_telegram_chat', label: 'ID чата или @имя', placeholder: '-100… или @канал' },
+    ],
+  },
+  {
+    id: 'mattermost', name: 'Mattermost',
+    help: 'Сообщения приходят в канал, выбранный при создании вебхука.',
+    fields: [{ key: 'alert_mattermost_webhook', id: 's_mattermost', label: 'URL входящего вебхука', placeholder: 'https://mattermost.example/hooks/…', secret: true }],
+  },
+  {
+    id: 'yandex', name: 'Яндекс Мессенджер',
+    help: 'Добавьте бота в чат и скопируйте идентификатор чата в Яндекс 360.',
+    fields: [
+      { key: 'alert_yandex_token', id: 'a_yandex_token', label: 'OAuth-токен бота', placeholder: 'Токен из Яндекс 360', secret: true },
+      { key: 'alert_yandex_chat_id', id: 'a_yandex_chat', label: 'ID чата', placeholder: 'Например, 0/0/…' },
+    ],
+  },
+  {
+    id: 'webhook', name: 'JSON-вебхук',
+    help: 'Для собственной интеграции с другими сервисами.',
+    fields: [{ key: 'alert_webhook', id: 's_hook', label: 'URL вебхука', placeholder: 'https://…', secret: true }],
+  },
+];
+
+function alertFieldHTML(field, settings) {
+  const { id, key, label, placeholder, secret } = field;
+  if (!secret) return `<label>${label}<input id="${id}" value="${esc(settings[key])}" placeholder="${placeholder}" autocomplete="off"></label>`;
+  const saved = settings[key + '_configured'];
+  return `<div class="alert-secret">
+    <label>${label}<input id="${id}" type="password" autocomplete="new-password" placeholder="${saved ? 'Сохранено' : placeholder}"></label>
+    <button type="button" class="btn ghost" onclick="toggleAlertSecret('${id}', this)" ${saved ? '' : 'hidden'}
+      aria-label="Удалить сохранённое значение: ${label}" aria-pressed="false">Удалить</button>
+  </div>`;
+}
+
+function syncAlertStatus(card, channel, settings) {
+  const configured = channel.fields.every((field) => settings[field.key + (field.secret ? '_configured' : '')]);
+  const badge = card.querySelector('[data-alert-status]');
+  badge.textContent = configured ? 'Настроен' : 'Не настроен';
+  badge.classList.toggle('ok', configured);
+}
+
+async function renderAlerts(main, revision) {
+  const settings = await api('/api/settings');
+  if (revision !== state.viewRevision) return;
+  main.innerHTML = `
+    <header class="row page-heading">
+      <h1>Уведомления ${infoBtn('Можно подключить несколько каналов. Тестовое сообщение использует текущие поля, а автоматические уведомления — сохранённые настройки.', 'Про каналы уведомлений')}</h1>
+      <div class="row page-actions">
+        <span id="alerts-dirty" class="muted small" role="status"></span>
+        <button type="button" class="btn primary" onclick="saveAlerts(this)">Сохранить</button>
+      </div>
+    </header>
+    <div class="console-connect">
+      <nav id="alert-choices" class="card console-panel console-clients" aria-label="Системы уведомлений">
+        ${ALERT_CHANNELS.map((channel) => consoleChoiceButton(channel, channel.id === state.alertChannelId, 'pickAlertChannel', 'alert-panel-' + channel.id)).join('')}
+      </nav>
+      <div id="alert-panels">
+      ${ALERT_CHANNELS.map((channel) => `<section id="alert-panel-${channel.id}" class="card console-panel alert-channel"
+        aria-labelledby="alert-${channel.id}" ${channel.id === state.alertChannelId ? '' : 'hidden'}>
+        <div class="row"><h2 id="alert-${channel.id}">${channel.name}</h2><span class="spacer"></span><span class="badge" data-alert-status></span></div>
+        ${channel.fields.map((field) => alertFieldHTML(field, settings)).join('')}
+        <p class="muted small">${channel.help}</p>
+        <div class="row alert-channel-actions">
+          <button type="button" class="btn ghost" onclick="testAlertChannel('${channel.id}', this)">Отправить тест</button>
+          <span class="small" data-alert-result role="status"></span>
+        </div>
+      </section>`).join('')}
+      </div>
+    </div>`;
+  main.querySelectorAll('.alert-channel').forEach((card, i) => syncAlertStatus(card, ALERT_CHANNELS[i], settings));
+  state.alertsInitial = JSON.stringify(readAlertsForm());
+  main.querySelectorAll('.alert-channel input').forEach((field) => field.addEventListener('input', updateAlertsDirty));
+}
+
+function pickAlertChannel(id) {
+  state.alertChannelId = id;
+  document.querySelectorAll('#alert-choices button').forEach((button) => {
+    const selected = button.dataset.choice === id;
+    button.setAttribute('aria-pressed', String(selected));
+    document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
+  });
+}
+
+function toggleAlertSecret(id, button) {
+  const field = document.getElementById(id);
+  const remove = !field.readOnly;
+  field.value = '';
+  field.readOnly = remove;
+  field.placeholder = remove ? 'Будет удалено при сохранении' : 'Сохранено';
+  button.textContent = remove ? 'Отменить удаление' : 'Удалить';
+  button.setAttribute('aria-pressed', String(remove));
+  updateAlertsDirty();
+}
+
+function readAlertField(field) {
+  const input = document.getElementById(field.id);
+  const value = input.value.trim();
+  return field.secret && !input.readOnly && !value ? undefined : value;
+}
+
+function readAlertsForm(channels = ALERT_CHANNELS) {
+  return Object.fromEntries(channels.flatMap((channel) => channel.fields.map((field) => [field.key, readAlertField(field)])));
+}
+
+function updateAlertsDirty() {
+  const label = document.getElementById('alerts-dirty');
+  if (label) label.textContent = JSON.stringify(readAlertsForm()) !== state.alertsInitial ? 'Есть несохранённые изменения' : '';
+}
+
+async function testAlertChannel(channel, button) {
+  const status = button.parentElement.querySelector('[data-alert-result]');
+  const body = { channel, ...readAlertsForm(ALERT_CHANNELS.filter((item) => item.id === channel)) };
+  button.disabled = true;
+  status.textContent = 'Отправляем…';
+  try {
+    await api('/api/settings/alerts/test', { method: 'POST', body });
+    status.textContent = 'Тестовое сообщение отправлено';
+  } catch (err) {
+    status.textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function saveAlerts(button) {
+  const body = readAlertsForm();
+  const revision = state.viewRevision;
+  button.disabled = true;
+  try {
+    const saved = await api('/api/settings', { method: 'PUT', body });
+    if (state.viewRevision !== revision) return;
+    document.querySelectorAll('.alert-channel').forEach((card, i) => {
+      const channel = ALERT_CHANNELS[i];
+      syncAlertStatus(card, channel, saved);
+      for (const field of channel.fields) {
+        if (!field.secret) continue;
+        const input = document.getElementById(field.id);
+        const clear = input.closest('.alert-secret').querySelector('button');
+        const configured = saved[field.key + '_configured'];
+        if (readAlertField(field) === body[field.key]) {
+          input.value = '';
+          input.readOnly = false;
+          clear.textContent = 'Удалить';
+          clear.setAttribute('aria-pressed', 'false');
+        }
+        if (!input.readOnly) input.placeholder = configured ? 'Сохранено' : field.placeholder;
+        clear.hidden = !configured && !input.readOnly;
+        delete body[field.key];
+      }
+    });
+    state.alertsInitial = JSON.stringify(body);
+    updateAlertsDirty();
+    toast('Сохранено');
+  } catch (err) {
+    if (state.viewRevision === revision) toast(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+/* ---------- форма системных настроек ---------- */
+
 function readSettingsForm() {
   return {
     model_id: document.getElementById('s_model').value.trim(),
@@ -2071,7 +2249,6 @@ function readSettingsForm() {
     budget_poll_interval: document.getElementById('s_poll').value.trim(),
     warn_percent: Number(document.getElementById('s_warn').value),
     crit_percent: Number(document.getElementById('s_crit').value),
-    alert_webhook: document.getElementById('s_hook').value.trim(),
     upstream_base: state.settings.upstream_base,
   };
 }
@@ -2100,9 +2277,11 @@ async function saveSettings() {
 
   const body = readSettingsForm();
   const initial = state.settingsInitial;
+  const revision = state.viewRevision;
   try {
-    await api('/api/settings', { method: 'PUT', body });
-    if (state.view === 'settings' && state.settingsInitial === initial) {
+    const saved = await api('/api/settings', { method: 'PUT', body });
+    if (state.viewRevision === revision && state.settingsInitial === initial) {
+      state.settings = saved;
       state.settingsInitial = JSON.stringify(body);
       updateSettingsDirty();
     }
@@ -2598,10 +2777,7 @@ function paintConnect(main) {
     <header class="row page-heading"><h1>Подключение</h1></header>
     <div class="console-connect">
     <nav class="card console-panel console-clients" aria-label="Клиенты">
-      ${CONNECT_CLIENTS.map((x) => `<button type="button" class="console-client" aria-pressed="${x.id === cl.id}" onclick="pickConnectClient('${x.id}')">
-        <span>${esc(x.name)}</span>
-        ${x.id === cl.id ? '<span aria-hidden="true">›</span>' : ''}
-      </button>`).join('')}
+      ${CONNECT_CLIENTS.map((x) => consoleChoiceButton(x, x.id === cl.id, 'pickConnectClient')).join('')}
     </nav>
     <section class="card console-panel settings-section">
       <div class="card-head">

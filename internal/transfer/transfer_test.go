@@ -127,6 +127,11 @@ func TestExportImportRoundTrip(t *testing.T) {
 	}
 	cfg.StreamMode = "deltas"
 	cfg.ModelID = "naparnik-test"
+	cfg.AlertTelegramToken = "123456:fixture"
+	cfg.AlertTelegramChat = "@fixture_group"
+	cfg.AlertMattermostURL = "https://mattermost.example/hooks/fixture"
+	cfg.AlertYandexToken = "fixture-yandex"
+	cfg.AlertYandexChat = "0/0/fixture"
 
 	bundle, err := Export(ctx, src, cipher, cfg)
 	if err != nil {
@@ -134,6 +139,23 @@ func TestExportImportRoundTrip(t *testing.T) {
 	}
 	if len(bundle.Keys) != 1 || len(bundle.Tokens) != 1 {
 		t.Fatalf("в файле не то содержимое: keys=%d tokens=%d", len(bundle.Keys), len(bundle.Tokens))
+	}
+	exported, err := Seal(bundle, "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err = Open(exported, "fixture-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetConfig := config.Default()
+	if err := bundle.Settings.Apply(targetConfig); err != nil {
+		t.Fatal(err)
+	}
+	if targetConfig.AlertTelegramToken != cfg.AlertTelegramToken || targetConfig.AlertTelegramChat != cfg.AlertTelegramChat ||
+		targetConfig.AlertMattermostURL != cfg.AlertMattermostURL ||
+		targetConfig.AlertYandexToken != cfg.AlertYandexToken || targetConfig.AlertYandexChat != cfg.AlertYandexChat {
+		t.Fatal("alert settings did not survive encrypted transfer")
 	}
 
 	// Приёмник: другая база, другой мастер-ключ — как на новой машине.

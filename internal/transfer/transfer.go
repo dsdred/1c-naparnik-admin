@@ -88,6 +88,11 @@ type Settings struct {
 	WarnPercent        float64 `json:"warn_percent"`
 	CritPercent        float64 `json:"crit_percent"`
 	AlertWebhook       string  `json:"alert_webhook,omitempty"`
+	AlertTelegramToken string  `json:"alert_telegram_token,omitempty"`
+	AlertTelegramChat  string  `json:"alert_telegram_chat_id,omitempty"`
+	AlertMattermostURL string  `json:"alert_mattermost_webhook,omitempty"`
+	AlertYandexToken   string  `json:"alert_yandex_token,omitempty"`
+	AlertYandexChat    string  `json:"alert_yandex_chat_id,omitempty"`
 	UpstreamBase       string  `json:"upstream_base"`
 }
 
@@ -143,6 +148,11 @@ func SettingsFrom(cfg *config.Config) Settings {
 		WarnPercent:        cfg.WarnPercent,
 		CritPercent:        cfg.CritPercent,
 		AlertWebhook:       cfg.AlertWebhook,
+		AlertTelegramToken: cfg.AlertTelegramToken,
+		AlertTelegramChat:  cfg.AlertTelegramChat,
+		AlertMattermostURL: cfg.AlertMattermostURL,
+		AlertYandexToken:   cfg.AlertYandexToken,
+		AlertYandexChat:    cfg.AlertYandexChat,
 		UpstreamBase:       cfg.UpstreamBase,
 	}
 }
@@ -198,6 +208,14 @@ func (s Settings) Apply(cfg *config.Config) error {
 		return errors.New("пороги бюджета должны удовлетворять 0 < предупреждение < критический порог ≤ 100")
 	}
 	cfg.AlertWebhook = s.AlertWebhook
+	cfg.AlertTelegramToken = strings.TrimSpace(s.AlertTelegramToken)
+	cfg.AlertTelegramChat = strings.TrimSpace(s.AlertTelegramChat)
+	cfg.AlertMattermostURL = strings.TrimSpace(s.AlertMattermostURL)
+	cfg.AlertYandexToken = strings.TrimSpace(s.AlertYandexToken)
+	cfg.AlertYandexChat = strings.TrimSpace(s.AlertYandexChat)
+	if err := cfg.ValidateAlertChannels(); err != nil {
+		return err
+	}
 	if s.UpstreamBase != "" {
 		base := strings.TrimRight(strings.TrimSpace(s.UpstreamBase), "/")
 		target, err := url.Parse(base)

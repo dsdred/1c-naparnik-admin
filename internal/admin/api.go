@@ -76,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("POST /api/settings/alerts/test", s.testAlert)
 
 	mux.HandleFunc("GET /api/connect", s.connect)
 	mux.HandleFunc("POST /api/connect/check", s.checkConnection)
@@ -981,8 +982,12 @@ type settingsView struct {
 	BudgetPollInterval string  `json:"budget_poll_interval"`
 	WarnPercent        float64 `json:"warn_percent"`
 	CritPercent        float64 `json:"crit_percent"`
-	AlertWebhook       *string `json:"alert_webhook"`
 	UpstreamBase       string  `json:"upstream_base"`
+	alertInputs
+	AlertWebhookSaved    bool `json:"alert_webhook_configured"`
+	AlertTelegramSaved   bool `json:"alert_telegram_token_configured"`
+	AlertMattermostSaved bool `json:"alert_mattermost_webhook_configured"`
+	AlertYandexSaved     bool `json:"alert_yandex_token_configured"`
 }
 
 // normalizeModelID проверяет публичный id модели: без пробелов и служебных символов,
@@ -1010,17 +1015,22 @@ func parseDurationSetting(name, raw string, min time.Duration) (config.Duration,
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Cfg.Snapshot()
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, settingsView{
-		ModelID:            cfg.ModelName(),
-		StreamMode:         cfg.StreamMode,
-		AutoCompactAt:      cfg.AutoCompactAt,
-		SessionTTL:         cfg.SessionTTL.D().String(),
-		RequestTimeout:     cfg.RequestTimeout.D().String(),
-		BudgetPollInterval: cfg.BudgetPollInterval.D().String(),
-		WarnPercent:        cfg.WarnPercent,
-		CritPercent:        cfg.CritPercent,
-		AlertWebhook:       &cfg.AlertWebhook,
-		UpstreamBase:       cfg.UpstreamBase,
+		ModelID:              cfg.ModelName(),
+		StreamMode:           cfg.StreamMode,
+		AutoCompactAt:        cfg.AutoCompactAt,
+		SessionTTL:           cfg.SessionTTL.D().String(),
+		RequestTimeout:       cfg.RequestTimeout.D().String(),
+		BudgetPollInterval:   cfg.BudgetPollInterval.D().String(),
+		WarnPercent:          cfg.WarnPercent,
+		CritPercent:          cfg.CritPercent,
+		UpstreamBase:         cfg.UpstreamBase,
+		alertInputs:          alertInputs{TelegramChat: &cfg.AlertTelegramChat, YandexChat: &cfg.AlertYandexChat},
+		AlertWebhookSaved:    cfg.AlertWebhook != "",
+		AlertTelegramSaved:   cfg.AlertTelegramToken != "",
+		AlertMattermostSaved: cfg.AlertMattermostURL != "",
+		AlertYandexSaved:     cfg.AlertYandexToken != "",
 	})
 }
 
@@ -1087,10 +1097,7 @@ func applySettings(next *config.Config, req settingsView) error {
 		(next.WarnPercent <= 0 || next.CritPercent <= next.WarnPercent || next.CritPercent > 100) {
 		return fmt.Errorf("пороги бюджета должны удовлетворять 0 < предупреждение < критический порог ≤ 100")
 	}
-	if req.AlertWebhook != nil {
-		next.AlertWebhook = *req.AlertWebhook
-	}
-	return nil
+	return req.alertInputs.apply(next)
 }
 
 // ---------- сниппеты подключения ----------

@@ -508,6 +508,7 @@ button.console-client {
 button.console-client:hover, button.console-client[aria-pressed="true"] {
   color: var(--text); background: var(--accent-soft);
 }
+.console-client[aria-pressed="false"] .console-choice-indicator { visibility: hidden; }
 .console-snippet { margin-top: 12px; }
 .connect-check-actions { margin-top: 12px; }
 .connect-check-result {
@@ -534,6 +535,16 @@ button.console-client:hover, button.console-client[aria-pressed="true"] {
 .console-settings .console-panel > h2 { margin-bottom: 12px; }
 .console-model-field { white-space: nowrap; }
 .console-model-field input { width: 120px; margin-top: 0; }
+.alert-channel {
+  display: flex; flex-direction: column; gap: 12px; min-width: 0;
+}
+.alert-channel[hidden] { display: none; }
+.settings-monitoring > .console-link { margin-top: 12px; }
+.alert-channel :is(h2, p) { margin: 0; }
+.alert-channel-actions { margin-top: auto; }
+.alert-secret { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
+.alert-secret > label { flex: 1 1 165px; min-width: 0; }
+.alert-secret button[hidden] { display: none; }
 .console-listener-table input { margin-top: 0; }
 .console-listener-table .dd { min-width: 0; }
 
