@@ -24,14 +24,15 @@ import (
 
 // Server — HTTP-слой админки.
 type Server struct {
-	ResetSession   func(context.Context, int64, string, string) error
-	Store          *store.Store
-	Cipher         *secrets.Cipher
-	Monitor        *monitor.Poller
-	Cfg            *config.Runtime
-	Log            *slog.Logger
-	Auth           *Auth
-	ApplyListeners func([]config.Listener, func() error) error
+	ResetSession     func(context.Context, int64, string, string) error
+	ResetAllSessions func(context.Context) (int64, error)
+	Store            *store.Store
+	Cipher           *secrets.Cipher
+	Monitor          *monitor.Poller
+	Cfg              *config.Runtime
+	Log              *slog.Logger
+	Auth             *Auth
+	ApplyListeners   func([]config.Listener, func() error) error
 }
 
 // Handler собирает маршруты админки.
@@ -62,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("DELETE /api/sessions", s.deleteSession)
+	mux.HandleFunc("DELETE /api/sessions/all", s.deleteAllSessions)
 
 	mux.HandleFunc("GET /api/logs", s.logs)
 	mux.HandleFunc("GET /api/logs/export", s.exportLogs)
@@ -389,14 +391,22 @@ func (s *Server) keyUsage(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Неверный id"})
 		return
 	}
-	since := time.Now().Add(-24 * time.Hour)
-	switch r.URL.Query().Get("range") {
-	case "7d":
-		since = time.Now().Add(-7 * 24 * time.Hour)
-	case "30d":
-		since = time.Now().Add(-30 * 24 * time.Hour)
+	q := r.URL.Query()
+	tokenID, err := parseOptInt64(q, "token_id")
+	if err != nil {
+		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
 	}
-	usage, err := s.Monitor.Usage(r.Context(), id, since)
+	now := time.Now().Truncate(time.Second)
+	since := now.Add(-24 * time.Hour)
+	switch q.Get("range") {
+	case "7d":
+		since = now.Add(-7 * 24 * time.Hour)
+	case "30d":
+		since = now.Add(-30 * 24 * time.Hour)
+	}
+	// Время в журнале хранится в секундах. Включаем текущую секунду.
+	usage, err := s.Monitor.Usage(r.Context(), id, tokenID, since, now.Add(time.Second))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -662,6 +672,19 @@ func (s *Server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) deleteAllSessions(w http.ResponseWriter, r *http.Request) {
+	reset := s.ResetAllSessions
+	if reset == nil {
+		reset = s.Store.DeleteAllSessions
+	}
+	count, err := reset(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"deleted": count})
+}
+
 // ---------- журнал ----------
 
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
@@ -688,7 +711,12 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 // статус, окно «от/до». Один разбор на список и выгрузку — иначе фильтры в них
 // разъезжаются.
 func parseLogFilter(q url.Values) (store.LogFilter, error) {
-	f := store.LogFilter{Protocol: q.Get("protocol")}
+	f := store.LogFilter{Protocol: q.Get("protocol"), StatusGroup: q.Get("status_group")}
+	switch f.StatusGroup {
+	case "", "errors", "success":
+	default:
+		return f, errors.New("Неизвестная группа статусов")
+	}
 	var err error
 	if f.KeyID, err = parseOptInt64(q, "key_id"); err != nil {
 		return f, err

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,8 +80,8 @@ func TestAuthDoesNotWaitForTokenTimestampOnLockedSQLite(t *testing.T) {
 }
 
 func TestSessionCheckpointsRespectResetAndExpiry(t *testing.T) {
-	for _, reset := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reset=%t", reset), func(t *testing.T) {
+	for _, action := range []string{"expiry", "single reset", "bulk reset"} {
+		t.Run(action, func(t *testing.T) {
 			ctx := context.Background()
 			st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 			if err != nil {
@@ -119,15 +120,25 @@ func TestSessionCheckpointsRespectResetAndExpiry(t *testing.T) {
 			if _, err := engine.Execute(ctx, input); err != nil {
 				t.Fatal(err)
 			}
-			if reset {
-				if err := engine.ResetSession(ctx, token.ID, input.Protocol, input.SessionID); err != nil {
-					t.Fatal(err)
+			switch action {
+			case "single reset":
+				err = engine.ResetSession(ctx, token.ID, input.Protocol, input.SessionID)
+			case "bulk reset":
+				var deleted int64
+				deleted, err = engine.ResetAllSessions(ctx)
+				if err == nil && deleted != 1 {
+					t.Fatalf("bulk reset deleted %d sessions, want 1", deleted)
 				}
+			case "expiry":
+				cfg.SessionTTL = config.Duration(time.Nanosecond)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action != "expiry" {
 				if count, err := st.CountCheckpoints(ctx, token.ID, input.Protocol, input.SessionID); err != nil || count != 0 {
 					t.Fatalf("reset left %d checkpoints: %v", count, err)
 				}
-			} else {
-				cfg.SessionTTL = config.Duration(time.Nanosecond)
 			}
 			input.Turns = append(input.Turns, Turn{Role: RoleAssistant, Text: "ready"}, Turn{Role: RoleUser, Text: "next"})
 			if _, err := engine.Execute(ctx, input); err != nil {
@@ -142,6 +153,24 @@ func TestSessionCheckpointsRespectResetAndExpiry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBulkResetCanBeCanceledWhileWaitingForAnActiveTurn(t *testing.T) {
+	e := &Engine{}
+	gate := e.activeSessions()
+	if !gate.TryAcquire(1) {
+		t.Fatal("could not acquire active turn slot")
+	}
+	defer gate.Release(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if n, err := e.ResetAllSessions(ctx); n != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("reset while active: deleted=%d err=%v", n, err)
+	}
+	if !gate.TryAcquire(1) {
+		t.Fatal("canceled reset still blocks new turns")
+	}
+	gate.Release(1)
 }
 
 func TestAuthHonorsTokenProtocols(t *testing.T) {

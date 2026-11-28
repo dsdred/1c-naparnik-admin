@@ -65,6 +65,7 @@ func TestLogFilterValidatesNumbersAndAbsoluteTimes(t *testing.T) {
 		{"token_id": {"invalid"}},
 		{"key_id": {"-1"}},
 		{"status": {"200x"}},
+		{"status_group": {"invalid"}},
 		{"hours": {"9223372036854775807"}},
 		{"hours": {"1"}, "from": {"2026-11-28T00:00:00Z"}},
 	} {

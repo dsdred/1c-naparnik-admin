@@ -110,14 +110,15 @@ func (a *App) GatewayHandler() http.Handler {
 // AdminHandler собирает админку: API и встроенный SPA.
 func (a *App) AdminHandler() http.Handler {
 	srv := &admin.Server{
-		Store:          a.Store,
-		ResetSession:   a.Engine.ResetSession,
-		Cipher:         a.Cipher,
-		Monitor:        a.Monitor,
-		Cfg:            a.Cfg,
-		Log:            a.Log,
-		Auth:           a.Auth,
-		ApplyListeners: a.applyListeners,
+		Store:            a.Store,
+		ResetSession:     a.Engine.ResetSession,
+		ResetAllSessions: a.Engine.ResetAllSessions,
+		Cipher:           a.Cipher,
+		Monitor:          a.Monitor,
+		Cfg:              a.Cfg,
+		Log:              a.Log,
+		Auth:             a.Auth,
+		ApplyListeners:   a.applyListeners,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", srv.Handler())

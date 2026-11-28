@@ -11,12 +11,14 @@ import (
 
 // KeyUsage — полная картина по одному ключу для админки.
 type KeyUsage struct {
-	Key      store.Key           `json:"key"`
-	Current  *Current            `json:"current"`
-	Usage    store.Usage         `json:"usage"`
-	ByToken  []store.TokenUsage  `json:"by_token"`
-	Series   []store.SeriesPoint `json:"series"`
-	Estimate *Estimate           `json:"estimate"`
+	Key         store.Key           `json:"key"`
+	Current     *Current            `json:"current"`
+	Usage       store.Usage         `json:"usage"`
+	ByToken     []store.TokenUsage  `json:"by_token"`
+	Series      []store.SeriesPoint `json:"series"`
+	Estimate    *Estimate           `json:"estimate"`
+	PeriodStart time.Time           `json:"period_start"`
+	PeriodEnd   time.Time           `json:"period_end"`
 }
 
 // Current — текущее состояние окон лимита.
@@ -39,12 +41,12 @@ type Estimate struct {
 }
 
 // Usage собирает статистику по ключу за период.
-func (p *Poller) Usage(ctx context.Context, keyID int64, since time.Time) (*KeyUsage, error) {
+func (p *Poller) Usage(ctx context.Context, keyID, tokenID int64, since, until time.Time) (*KeyUsage, error) {
 	key, err := p.store.GetKey(ctx, keyID)
 	if err != nil {
 		return nil, err
 	}
-	out := &KeyUsage{Key: key}
+	out := &KeyUsage{Key: key, PeriodStart: since, PeriodEnd: until}
 
 	if latest, err := p.store.LatestSample(ctx, keyID); err == nil {
 		out.Current = &Current{
@@ -64,9 +66,11 @@ func (p *Poller) Usage(ctx context.Context, keyID int64, since time.Time) (*KeyU
 	if byToken, err := p.store.UsageByToken(ctx, keyID, since); err == nil {
 		out.ByToken = byToken
 	}
-	if series, err := p.store.SeriesByHour(ctx, keyID, since); err == nil {
-		out.Series = series
+	series, err := p.store.SeriesByHour(ctx, keyID, tokenID, since, until)
+	if err != nil {
+		return nil, err
 	}
+	out.Series = series
 	out.Estimate = estimate(ctx, p, keyID, out)
 	return out, nil
 }
@@ -118,10 +122,9 @@ func estimate(ctx context.Context, p *Poller, keyID int64, u *KeyUsage) *Estimat
 
 // Overview — сводка по всем ключам.
 type Overview struct {
-	Keys        []KeyBrief `json:"keys"`
-	TotalTokens int        `json:"total_tokens_today"`
-	Requests    int        `json:"requests_today"`
-	Errors      int        `json:"errors_today"`
+	Keys           []KeyBrief `json:"keys"`
+	GatewayEnabled bool       `json:"gateway_enabled"`
+	store.LogActivity
 }
 
 // KeyBrief — краткая карточка ключа для главного экрана.
@@ -140,8 +143,14 @@ func (p *Poller) Overview(ctx context.Context) (*Overview, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &Overview{}
-	since := time.Now().Add(-24 * time.Hour)
+	now := time.Now()
+	activity, err := p.store.RecentLogActivity(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	_, gatewayEnabled := cfg.GatewayListener()
+	out := &Overview{GatewayEnabled: gatewayEnabled, LogActivity: activity}
+	since := now.Add(-24 * time.Hour)
 	for _, k := range keys {
 		brief := KeyBrief{Key: k}
 		if latest, err := p.store.LatestSample(ctx, k.ID); err == nil {
@@ -160,9 +169,6 @@ func (p *Poller) Overview(ctx context.Context) (*Overview, error) {
 		if u, err := p.store.UsageForKey(ctx, k.ID, since); err == nil {
 			brief.Requests = u.Requests
 			brief.Tokens = u.Prompt + u.Completion
-			out.Requests += u.Requests
-			out.Errors += u.Errors
-			out.TotalTokens += u.Prompt + u.Completion
 		}
 		out.Keys = append(out.Keys, brief)
 	}

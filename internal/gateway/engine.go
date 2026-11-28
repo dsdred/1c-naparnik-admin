@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"naparnikadmin/internal/config"
 	"naparnikadmin/internal/naparnik"
 	"naparnikadmin/internal/store"
@@ -138,9 +140,11 @@ type Engine struct {
 	store  *store.Store
 	cfg    config.Source
 
-	mu        sync.Mutex
-	locks     map[string]*keyLock
-	ctxWindow atomic.Int64
+	mu              sync.Mutex
+	locks           map[string]*keyLock
+	ctxWindow       atomic.Int64
+	sessionGateOnce sync.Once
+	sessionGate     *semaphore.Weighted
 }
 
 // keyLock — мьютекс сессии со счётчиком ожидающих. Когда очередь пуста,
@@ -217,7 +221,30 @@ func (e *Engine) ResetSession(ctx context.Context, tokenID int64, protocol, sess
 		return err
 	}
 	defer unlock()
+	gate := e.activeSessions()
+	if err := gate.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer gate.Release(1)
 	return e.store.DeleteSession(ctx, tokenID, protocol, sessionID)
+}
+
+const sessionGateCapacity = 1 << 32
+
+func (e *Engine) activeSessions() *semaphore.Weighted {
+	e.sessionGateOnce.Do(func() { e.sessionGate = semaphore.NewWeighted(sessionGateCapacity) })
+	return e.sessionGate
+}
+
+// ResetAllSessions ждёт текущие запросы и сбрасывает привязки одной транзакцией.
+// Запросы в очередях сессий продолжатся после сброса с новым диалогом.
+func (e *Engine) ResetAllSessions(ctx context.Context) (int64, error) {
+	gate := e.activeSessions()
+	if err := gate.Acquire(ctx, sessionGateCapacity); err != nil {
+		return 0, err
+	}
+	defer gate.Release(sessionGateCapacity)
+	return e.store.DeleteAllSessions(ctx)
 }
 
 // Execute прогоняет запрос через Напарника и возвращает собранный ответ.
@@ -240,6 +267,16 @@ func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error
 		return nil, err
 	}
 	defer unlock()
+	gate := e.activeSessions()
+	if !gate.TryAcquire(1) {
+		if in.OnQueued != nil {
+			in.OnQueued()
+		}
+		if err := gate.Acquire(ctx, 1); err != nil {
+			return nil, err
+		}
+	}
+	defer gate.Release(1)
 
 	ctx = e.client.PinEndpoint(ctx)
 	reply, err = e.executeLocked(ctx, in, sessionKey, sticky, false)

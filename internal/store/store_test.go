@@ -179,13 +179,53 @@ func TestUsageAggregates(t *testing.T) {
 	}
 
 	byToken, err := st.UsageByToken(ctx, keyID, now.Add(-time.Hour))
-	if err != nil || len(byToken) != 1 || byToken[0].Requests != 3 {
+	if err != nil || len(byToken) != 1 || byToken[0].Requests != 3 || byToken[0].Cached != 20 {
 		t.Fatalf("разбивка по токенам: %v %+v", err, byToken)
 	}
 
 	entries, total, err := st.QueryLog(ctx, LogFilter{KeyID: keyID, Limit: 10})
 	if err != nil || total != 3 || len(entries) != 3 {
 		t.Fatalf("журнал: %v total=%d len=%d", err, total, len(entries))
+	}
+}
+
+func TestSeriesByHourMatchesJournalInterval(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	keyID, err := st.CreateKey(ctx, "Ключ", "…1111", []byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenID, err := st.CreateToken(ctx, Token{KeyID: keyID, Name: "Токен", Prefix: "nr_"}, "hash", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	since := time.Date(2026, 11, 28, 10, 30, 0, 0, time.UTC)
+	until := since.Add(30 * time.Minute)
+	for _, entry := range []LogEntry{
+		{TS: since.Add(-time.Second), KeyID: keyID, TokenID: tokenID, PromptTokens: 100},
+		{TS: since, KeyID: keyID, TokenID: tokenID, PromptTokens: 10},
+		{TS: until.Add(-time.Second), KeyID: keyID, TokenID: tokenID, CompTokens: 20},
+		{TS: until, KeyID: keyID, TokenID: tokenID, PromptTokens: 200},
+		{TS: since, KeyID: keyID, TokenID: tokenID + 1, PromptTokens: 300},
+		{TS: since, KeyID: keyID + 1, TokenID: tokenID, PromptTokens: 400},
+	} {
+		if err := st.LogRequest(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	series, err := st.SeriesByHour(ctx, keyID, tokenID, since, until)
+	if err != nil || len(series) != 1 || series[0].Requests != 2 || series[0].Tokens != 30 ||
+		!series[0].TS.Equal(since.Truncate(time.Hour)) {
+		t.Fatalf("ряд по токену: %+v, %v", series, err)
+	}
+	entries, total, err := st.QueryLog(ctx, LogFilter{KeyID: keyID, TokenID: tokenID, Since: since, Until: until.Add(-time.Second)})
+	if err != nil || total != 2 || len(entries) != 2 {
+		t.Fatalf("журнал выбранного интервала: %d из %d, %v", len(entries), total, err)
+	}
+	series, err = st.SeriesByHour(ctx, keyID, 0, since, until)
+	if err != nil || len(series) != 1 || series[0].Requests != 3 || series[0].Tokens != 330 {
+		t.Fatalf("ряд по ключу: %+v, %v", series, err)
 	}
 }
 

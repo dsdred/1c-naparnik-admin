@@ -51,3 +51,44 @@ func TestQueryLogPeriodAndToken(t *testing.T) {
 		t.Fatalf("границы окна должны включать запись: %v total=%d", err, total)
 	}
 }
+
+func TestRecentLogActivityAndStatusGroups(t *testing.T) {
+	st := newTestStore(t)
+	ctx := t.Context()
+	now := time.Unix(1800000000, 0)
+	write := func(ts time.Time, status, latency int) {
+		t.Helper()
+		err := st.LogRequest(ctx, LogEntry{
+			TS: ts, KeyID: 99, TokenID: 100, Protocol: "responses", Status: status,
+			LatencyMS: latency, PromptTokens: 3, CompTokens: 2,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(now.Add(-25*time.Hour), 504, 999)
+	write(now.Add(-23*time.Hour), 429, 0)
+	for i := 1; i <= 20; i++ {
+		write(now, 200, i)
+	}
+	activity, err := st.RecentLogActivity(ctx, now)
+	if err != nil || activity.Requests != 21 || activity.Errors != 1 || activity.Tokens != 105 ||
+		activity.P95 == nil || *activity.P95 != 19 || len(activity.Buckets) != 12 ||
+		activity.Buckets[0].Requests != 1 || activity.Buckets[11].Requests != 20 {
+		t.Fatalf("unexpected overview: %+v, error %v", activity, err)
+	}
+	for i, bucket := range activity.Buckets {
+		if bucket.Until.Sub(bucket.From) != 2*time.Hour ||
+			(i+1 < len(activity.Buckets) && !bucket.Until.Equal(activity.Buckets[i+1].From)) {
+			t.Fatalf("invalid activity interval: %+v", bucket)
+		}
+	}
+	for group, want := range map[string]int{"success": 20, "errors": 1} {
+		entries, total, err := st.QueryLog(ctx, LogFilter{
+			StatusGroup: group, Protocol: "responses", Since: now.Add(-24 * time.Hour), All: true,
+		})
+		if err != nil || total != want || len(entries) != want {
+			t.Errorf("%s: got %d rows, total %d, error %v", group, len(entries), total, err)
+		}
+	}
+}

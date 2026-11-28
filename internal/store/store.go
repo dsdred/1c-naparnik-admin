@@ -557,6 +557,30 @@ func (s *Store) DeleteSession(ctx context.Context, tokenID int64, protocol, sess
 	return tx.Commit()
 }
 
+// DeleteAllSessions очищает все привязки и контрольные точки одной транзакцией.
+func (s *Store) DeleteAllSessions(ctx context.Context) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_checkpoints`); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM sessions`)
+	if err != nil {
+		return 0, err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 // ---------- контрольные точки истории ----------
 
 // Checkpoint — отпечаток реплики ассистента и место, где эта реплика находится
@@ -809,14 +833,15 @@ func (s *Store) PurgeLog(ctx context.Context, before time.Time) (int64, error) {
 
 // LogFilter — фильтр журнала.
 type LogFilter struct {
-	KeyID    int64
-	TokenID  int64
-	Protocol string
-	Status   int
-	Since    time.Time
-	Until    time.Time
-	Limit    int
-	Offset   int
+	KeyID       int64
+	TokenID     int64
+	Protocol    string
+	Status      int
+	StatusGroup string
+	Since       time.Time
+	Until       time.Time
+	Limit       int
+	Offset      int
 	// All отключает постраничный лимит — нужно для выгрузки журнала в файл.
 	All bool
 }
@@ -841,6 +866,12 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 		where += " AND status=?"
 		args = append(args, f.Status)
 	}
+	switch f.StatusGroup {
+	case "errors":
+		where += " AND status>=400"
+	case "success":
+		where += " AND status<400"
+	}
 	if !f.Since.IsZero() {
 		where += " AND ts>=?"
 		args = append(args, f.Since.Unix())
@@ -858,7 +889,7 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 	}
 	q := `SELECT id, ts, token_id, key_id, protocol, model, status, error_type,
 	         prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, prompt
-	      FROM request_log ` + where + ` ORDER BY ts DESC`
+	      FROM request_log ` + where + ` ORDER BY ts DESC, id DESC`
 	params := args
 	if !f.All {
 		if f.Limit <= 0 {
@@ -931,6 +962,7 @@ type TokenUsage struct {
 	Requests   int     `json:"requests"`
 	Prompt     int     `json:"prompt_tokens"`
 	Completion int     `json:"completion_tokens"`
+	Cached     int     `json:"cached_tokens"`
 	LastUsedAt *string `json:"last_used_at"`
 }
 
@@ -939,9 +971,9 @@ func (s *Store) UsageByToken(ctx context.Context, keyID int64, since time.Time) 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT t.id, t.name, t.provider,
 		        COUNT(l.id), COALESCE(SUM(l.prompt_tokens),0), COALESCE(SUM(l.completion_tokens),0),
-		        MAX(l.ts)
+		        COALESCE(SUM(l.cached_tokens),0), MAX(l.ts)
 		 FROM tokens t LEFT JOIN request_log l
-		   ON l.token_id=t.id AND l.ts>=?
+		   ON l.token_id=t.id AND l.key_id=t.key_id AND l.ts>=?
 		 WHERE t.key_id=?
 		 GROUP BY t.id ORDER BY COUNT(l.id) DESC`, since.Unix(), keyID)
 	if err != nil {
@@ -952,7 +984,7 @@ func (s *Store) UsageByToken(ctx context.Context, keyID int64, since time.Time) 
 	for rows.Next() {
 		var u TokenUsage
 		var last sql.NullInt64
-		if err := rows.Scan(&u.TokenID, &u.TokenName, &u.Provider, &u.Requests, &u.Prompt, &u.Completion, &last); err != nil {
+		if err := rows.Scan(&u.TokenID, &u.TokenName, &u.Provider, &u.Requests, &u.Prompt, &u.Completion, &u.Cached, &last); err != nil {
 			return nil, err
 		}
 		if last.Valid {
@@ -974,11 +1006,17 @@ type SeriesPoint struct {
 }
 
 // SeriesByHour отдаёт почасовой ряд запросов и последний замер бюджета в каждом часе.
-func (s *Store) SeriesByHour(ctx context.Context, keyID int64, since time.Time) ([]SeriesPoint, error) {
+func (s *Store) SeriesByHour(ctx context.Context, keyID, tokenID int64, since, until time.Time) ([]SeriesPoint, error) {
+	where := " WHERE key_id=? AND ts>=? AND ts<?"
+	args := []any{keyID, since.Unix(), until.Unix()}
+	if tokenID > 0 {
+		where += " AND token_id=?"
+		args = append(args, tokenID)
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT (ts/3600)*3600 AS bucket,
 		        COUNT(*), COALESCE(SUM(prompt_tokens+completion_tokens),0)
-		 FROM request_log WHERE key_id=? AND ts>=? GROUP BY bucket ORDER BY bucket`, keyID, since.Unix())
+		 FROM request_log`+where+` GROUP BY bucket ORDER BY bucket`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -999,7 +1037,7 @@ func (s *Store) SeriesByHour(ctx context.Context, keyID int64, since time.Time) 
 	}
 	srows, err := s.db.QueryContext(ctx,
 		`SELECT (ts/3600)*3600 AS bucket, used_5h, used_week FROM budget_samples
-		 WHERE key_id=? AND ts>=? ORDER BY ts`, keyID, since.Unix())
+		 WHERE key_id=? AND ts>=? AND ts<? ORDER BY ts`, keyID, since.Unix(), until.Unix())
 	if err != nil {
 		return nil, err
 	}

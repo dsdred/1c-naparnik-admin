@@ -13,13 +13,14 @@ const state = {
   connectSel: { client: 'cline', tokenId: null, addr: null },
   connectSecrets: {},
   view: 'overview',
+  viewRevision: 0,
   keyID: null,
   usageRange: '24h',
+  usageTokenId: '',
   logOffset: 0,
   logTotal: 0,
-  // logFilter — активный отбор журнала: токен и период. Пустые значения означают
-  // «без ограничения», поэтому храним их же, а не null.
-  logFilter: { tokenId: '', from: '', to: '' },
+  logFilter: { tokenId: '', protocol: '', statusGroup: '', from: '', to: '' },
+  logSelected: null,
 };
 
 const app = document.getElementById('app');
@@ -181,7 +182,9 @@ function ddToggle(id, ev) {
   el.classList.add('open');
   const btn = el.querySelector('.dd-btn').getBoundingClientRect();
   const height = Math.min(240, list.scrollHeight);
-  list.classList.toggle('up', btn.bottom + height + 10 > window.innerHeight && btn.top > height + 10);
+  if (!el.closest('.console-dialog')) {
+    list.classList.toggle('up', btn.bottom + height + 10 > window.innerHeight && btn.top > height + 10);
+  }
 }
 
 function ddPick(id, item) {
@@ -319,35 +322,86 @@ function toggleInfo(e) {
 
 // confirmDialog — подтверждение в стиле админки вместо нативного confirm().
 // Возвращает Promise<boolean>: true — «ОК», false — отмена/Esc/клик по фону.
-function confirmDialog({ title, text, ok, okIcon = 'check', cancel, danger }) {
+let dialogSequence = 0;
+
+function consoleDialog(title, body, footer, { subtitle = '', compact = false } = {}) {
+  const heading = 'dialog-title-' + (++dialogSequence);
+  return `<section class="modal console-dialog${compact ? ' console-dialog-compact' : ''}"
+      role="dialog" aria-modal="true" aria-labelledby="${heading}" tabindex="-1">
+    <header class="console-dialog-header">
+      <div><h2 id="${heading}">${esc(title)}</h2>${subtitle ? `<p class="muted small">${esc(subtitle)}</p>` : ''}</div>
+      ${iconBtn('clear', 'Закрыть окно', { 'data-dialog-close': '' })}
+    </header>
+    <div class="console-dialog-body">${body}</div>
+    ${footer ? `<footer class="console-dialog-footer">${footer}</footer>` : ''}
+  </section>`;
+}
+
+function mountDialog(wrap, close, focus = '[data-dialog-close]') {
+  wrap.closeDialog = close;
+  wrap.returnFocus = document.activeElement;
+  wrap.addEventListener('click', (event) => {
+    if (event.target === wrap || event.target.closest('[data-dialog-close]')) close();
+  });
+  document.body.appendChild(wrap);
+  (wrap.querySelector(focus) || wrap.querySelector('.console-dialog')).focus();
+}
+
+function removeDialog(wrap) {
+  if (!wrap?.isConnected) return;
+  const isTop = [...document.querySelectorAll('.modal-backdrop')].at(-1) === wrap;
+  wrap.remove();
+  if (isTop && wrap.returnFocus?.isConnected) wrap.returnFocus.focus({ preventScroll: true });
+}
+
+function showDialogError(wrap, message) {
+  const error = wrap.querySelector('[data-dialog-error]');
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function syncDialogSwitch(input) {
+  input.parentElement.querySelector('.switch-label').textContent = input.checked ? 'Включён' : 'Выключен';
+}
+
+document.addEventListener('keydown', (event) => {
+  const wrap = [...document.querySelectorAll('.modal-backdrop')].at(-1);
+  if (!wrap?.closeDialog) return;
+  if (event.key === 'Escape' && !wrap.querySelector('.dd.open')) {
+    event.preventDefault();
+    wrap.closeDialog();
+  }
+  if (event.key !== 'Tab') return;
+  const controls = [...wrap.querySelectorAll('button, input, select, textarea, a[href]')]
+    .filter((el) => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+  const first = controls[0];
+  const last = controls.at(-1);
+  if (!first) return;
+  if (!controls.includes(document.activeElement) ||
+      (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}, true);
+
+function confirmDialog({ title, text, ok, cancel, danger }) {
   return new Promise((resolve) => {
     const wrap = document.createElement('div');
     wrap.className = 'modal-backdrop';
-    wrap.innerHTML = `
-      <div class="modal" style="max-width:430px">
-        <h2 style="margin-top:0">${esc(title || 'Подтвердите действие')}</h2>
-        <p class="muted" style="margin:0 0 18px">${esc(text || '')}</p>
-        <div class="row" style="justify-content:flex-end">
-          ${iconBtn('clear', cancel || 'Отмена', { 'data-act': 'cancel' })}
-          ${iconBtn(okIcon, ok || 'Подтвердить', { 'data-act': 'ok' }, danger ? 'danger' : 'primary')}
-        </div>
-      </div>`;
+    wrap.innerHTML = consoleDialog(title || 'Подтвердите действие',
+      `<p class="muted">${esc(text || '')}</p>`,
+      `<button type="button" class="btn ghost" data-act="cancel">${esc(cancel || 'Отмена')}</button>
+       <button type="button" class="btn ${danger ? 'danger' : 'primary'}" data-act="ok">${esc(ok || 'Подтвердить')}</button>`,
+      { compact: true });
     const close = (val) => {
-      wrap.remove();
-      document.removeEventListener('keydown', onKey);
+      removeDialog(wrap);
       resolve(val);
     };
-    const onKey = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); close(false); }
-    };
     wrap.addEventListener('click', (e) => {
-      if (e.target === wrap) return close(false);
       const act = e.target.closest('[data-act]');
       if (act) close(act.dataset.act === 'ok');
     });
-    document.addEventListener('keydown', onKey);
-    document.body.appendChild(wrap);
-    wrap.querySelector(danger ? '[data-act="cancel"]' : '[data-act="ok"]').focus();
+    mountDialog(wrap, () => close(false), danger ? '[data-act="cancel"]' : '[data-act="ok"]');
   });
 }
 
@@ -492,6 +546,7 @@ async function renderShell() {
 
 async function go(view) {
   state.view = view;
+  const revision = ++state.viewRevision;
   closeNav();
   document.querySelectorAll('.nav button').forEach((b) => {
     b.classList.toggle('active', b.dataset.view === view);
@@ -499,109 +554,124 @@ async function go(view) {
   const main = document.getElementById('main');
   main.innerHTML = '<p class="muted">Загрузка…</p>';
   try {
-    if (view === 'overview') await renderOverview(main);
-    else if (view === 'keys') await renderKeys(main);
-    else if (view === 'tokens') await renderTokens(main);
-    else if (view === 'sessions') await renderSessions(main);
-    else if (view === 'logs') await renderLogs(main);
-    else if (view === 'listeners') await renderListeners(main);
-    else if (view === 'settings') await renderSettings(main);
-    else if (view === 'connect') await renderConnect(main);
-    else if (view === 'key') await renderKeyUsage(main);
+    if (view === 'overview') await renderOverview(main, revision);
+    else if (view === 'keys') await renderKeys(main, revision);
+    else if (view === 'tokens') await renderTokens(main, revision);
+    else if (view === 'sessions') await renderSessions(main, revision);
+    else if (view === 'logs') await renderLogs(main, revision);
+    else if (view === 'listeners') await renderListeners(main, revision);
+    else if (view === 'settings') await renderSettings(main, revision);
+    else if (view === 'connect') await renderConnect(main, revision);
+    else if (view === 'key') await renderKeyUsage(main, revision);
   } catch (e) {
-    main.innerHTML = '<div class="card error">' + esc(e.message) + '</div>';
+    if (revision === state.viewRevision) main.innerHTML = '<div class="card error">' + esc(e.message) + '</div>';
   }
 }
 
 /* ---------- обзор ---------- */
 
-async function renderOverview(main) {
-  const [ov, keys] = await Promise.all([api('/api/overview'), api('/api/keys')]);
+async function renderOverview(main, revision = state.viewRevision) {
+  const [ov, errors] = await Promise.all([
+    api('/api/overview'),
+    api('/api/logs?status_group=errors&hours=24&limit=4'),
+  ]);
+  if (state.view !== 'overview' || revision !== state.viewRevision) return;
   state.overview = ov;
-  state.keys = keys;
-
-  if (!keys.length) {
-    main.innerHTML = `<h1>Обзор</h1>
-      <div class="card">
-        <p>Ключей Напарника пока нет.</p>
-        ${iconBtn('plus', 'Добавить ключ', "go('keys')", 'primary')}
-      </div>`;
-    return;
-  }
+  state.overviewErrors = errors.entries || [];
+  const keys = [...(ov.keys || [])].sort((a, b) => {
+    const used = (k) => k.key.disabled || !k.current ? -1 : Math.max(k.current.used_5h, k.current.used_week);
+    return used(b) - used(a);
+  });
+  const buckets = ov.activity || [];
+  const max = Math.max(1, ...buckets.map((b) => b.requests));
+  const timeLabel = (iso) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const errorRate = ov.requests_today ? fmtPct(ov.errors_today * 100 / ov.requests_today) : '—';
 
   main.innerHTML = `
-    <h1>Обзор</h1>
-    <div class="grid cols3">
-      <div class="card"><h3>Запросов за сутки</h3><div class="metric">${fmtNum(ov.requests_today)}</div></div>
-      <div class="card"><h3>Токенов за сутки</h3><div class="metric">${fmtNum(ov.total_tokens_today)}</div></div>
-      <div class="card"><h3>Ошибок за сутки</h3><div class="metric">${fmtNum(ov.errors_today)}</div></div>
-      <div class="card"><h3>Ключей</h3><div class="metric">${fmtNum(keys.length)}<small> ${keys.filter((k) => !k.disabled).length} активных</small></div></div>
+    <header class="row page-heading">
+      <h1>Обзор</h1>
+      <span class="badge ${ov.gateway_enabled ? 'ok' : ''}">${ov.gateway_enabled ? 'Шлюз включён' : 'Шлюз выключен'}</span>
+    </header>
+    <div class="console-summary" aria-label="Последние 24 часа">
+      <div><span>Запросы за 24 ч</span><strong>${fmtNum(ov.requests_today)}</strong></div>
+      <div><span>Ошибки за 24 ч</span><strong>${errorRate}</strong><small>${fmtNum(ov.errors_today)} записей</small></div>
+      <div><span>Задержка p95 за 24 ч</span><strong>${fmtLogLatency(ov.p95_latency_ms)}</strong></div>
     </div>
-    <div class="grid cols2">
-      ${ov.keys.map(keyCard).join('')}
-    </div>`;
+    <div class="console-overview-grid">
+      <section class="card console-panel">
+        <div class="row card-head"><h2>Нагрузка</h2><span class="spacer"></span><span class="muted small">${fmtNum(ov.total_tokens_today)} токенов за 24 ч</span></div>
+        <div class="overview-activity" role="group" aria-label="Запросы за последние сутки. Столбик открывает журнал за выбранный интервал.">
+          ${buckets.map((b) => {
+            const start = new Date(b.from);
+            const end = new Date(b.until);
+            const text = `Открыть журнал: ${fmtTime(start)}–${fmtTime(end)} · ${fmtNum(b.requests)} запросов`;
+            return `<button type="button" data-from="${esc(b.from)}" data-until="${esc(b.until)}" title="${esc(text)}" aria-label="${esc(text)}"
+              onclick="openActivityInterval(this.dataset.from, this.dataset.until)"><i aria-hidden="true" style="--activity-height:${b.requests / max * 100}%"></i></button>`;
+          }).join('')}
+        </div>
+        <div class="row overview-axis muted small">${buckets.filter((_, i) => i % 3 === 0).map((b) => `<span>${timeLabel(b.from)}</span>`).join('')}<span>Сейчас</span></div>
+      </section>
+      <section class="card console-panel overview-budgets">
+        <div class="row card-head"><h2>Лимиты ключей</h2><span class="spacer"></span><button class="btn ghost" onclick="go('keys')">${keys.length ? 'Все ключи' : 'Добавить ключ'}</button></div>
+        ${keys.length ? keys.slice(0, 3).map(overviewBudget).join('') : '<p class="muted">Ключей пока нет.</p>'}
+      </section>
+    </div>
+    <section class="console-incidents">
+      <div class="row card-head"><h2>Последние ошибки</h2><span class="spacer"></span><button class="btn ghost" onclick="openErrorJournal()">Все ошибки</button></div>
+      ${state.overviewErrors.length ? `
+        <table aria-label="Последние ошибки"><thead><tr><th>Время</th><th>Причина</th><th>Код</th></tr></thead>
+          <tbody>${state.overviewErrors.map((e) => `<tr><td>${fmtTime(e.ts)}</td>
+            <td><button class="console-link" onclick="openErrorJournal(${e.id})">${esc(logErrorLabel(e))}</button></td>
+            <td><span class="badge crit">${e.status}</span></td></tr>`).join('')}</tbody>
+        </table>` : '<p class="muted">За последние 24 часа ошибок в журнале нет.</p>'}
+    </section>`;
 }
 
-function keyCard(k) {
+function overviewBudget(k) {
   const c = k.current;
-  const badge = k.key.disabled
-    ? '<span class="badge crit">отключён</span>'
-    : k.key.status === 'active'
-      ? '<span class="badge ok">активен</span>'
-      : '<span class="badge">' + esc(statusLabel(k.key.status)) + '</span>';
-  const warn = k.level === 'crit'
-    ? '<span class="badge crit">лимит почти исчерпан</span>'
-    : k.level === 'warn'
-      ? '<span class="badge warn">высокий расход</span>' : '';
-
-  return `
-    <div class="card">
-      <div class="row">
-        <strong>${esc(k.key.name)}</strong> ${badge} ${warn}
-        <span class="spacer"></span>
-        ${iconBtn('chart', 'Статистика ключа', `openKey(${k.key.id})`)}
-      </div>
-      ${c ? `
-      <div style="margin-top:14px">
-        <div class="row small muted"><span>5 часов</span><span class="spacer"></span>
-          <span>${fmtPct(c.used_5h)} · осталось ${fmtPct(c.remaining_5h)} · сброс через ${until(c.resets_5h)}</span>
-        </div>
-        ${bar(c.used_5h)}
-        <div class="row small muted" style="margin-top:12px"><span>Неделя</span><span class="spacer"></span>
-          <span>${fmtPct(c.used_week)} · осталось ${fmtPct(c.remaining_week)} · сброс через ${until(c.resets_week)}</span>
-        </div>
-        ${bar(c.used_week)}
-      </div>` : '<p class="muted small" style="margin-top:12px">Бюджет ещё не снят — нажмите «Обновить» в разделе «Ключи».</p>'}
-      <div class="row small muted" style="margin-top:14px">
-        <span>Запросов: ${fmtNum(k.requests_today)}</span>
-        <span>Токенов: ${fmtNum(k.tokens_today)}</span>
-        <span class="spacer"></span>
-        <span>${esc(k.key.key_hint)}</span>
-      </div>
-    </div>`;
+  return `<div class="overview-budget">
+    <div class="row"><button class="console-link" onclick="openKey(${k.key.id})">${esc(k.key.name)}</button>
+      <span class="spacer"></span>
+      ${k.key.disabled ? '<span class="muted small">Отключён</span>' : k.level === 'crit' ? '<span class="badge crit">Лимит</span>' : k.level === 'warn' ? '<span class="badge warn">Высокий расход</span>' : ''}
+    </div>
+    ${c ? `<div class="row muted small"><span>5 часов · ${fmtPct(c.used_5h)}</span><span>Неделя · ${fmtPct(c.used_week)}</span></div>
+      ${bar(c.used_5h, k.level)}<span class="muted small">Сброс окна через ${until(c.resets_5h)}</span>`
+      : '<p class="muted small">Бюджет ещё не измерен</p>'}
+  </div>`;
 }
 
 /* ---------- ключи ---------- */
 
-async function renderKeys(main) {
+function openConsoleForm(id) {
+  const form = document.getElementById(id);
+  if (!form) return;
+  form.hidden = false;
+  form.querySelector('input')?.focus();
+}
+
+async function renderKeys(main, revision) {
   const [keys, tokens] = await Promise.all([api('/api/keys'), api('/api/tokens')]);
+  if (revision !== state.viewRevision) return;
   state.keys = keys;
   state.tokens = tokens;
 
   main.innerHTML = `
-    <h1>Ключи Напарника</h1>
-    <div class="card">
-      <h3>Добавить ключ</h3>
-      <div class="row">
-        <input id="kname" placeholder="Название (например, «Отдел разработки»)" style="flex:2;min-width:220px">
-        <input id="kkey" placeholder="Ключ из code.1c.ai" style="flex:2;min-width:240px">
-        ${ddHTML('ktariff', tariffOpts(''), '', 'flex:1;min-width:150px')}
-        ${iconBtn('plus', 'Добавить ключ', 'addKey()', 'primary')}
+    <header class="row page-heading">
+      <h1>Ключи Напарника</h1>
+      <button type="button" class="btn primary" onclick="openConsoleForm('console-add-key')">Добавить ключ</button>
+    </header>
+    <section class="card console-panel console-entry" id="console-add-key" ${keys.length ? 'hidden' : ''}>
+      <div class="row card-head"><h2>Новый ключ</h2></div>
+      <div class="console-form-grid">
+        <label>Название<input id="kname" placeholder="Например, «Отдел разработки»"></label>
+        <label>Ключ<input id="kkey" type="password" autocomplete="off" placeholder="Ключ из code.1c.ai"></label>
+        <label>Тариф${ddHTML('ktariff', tariffOpts(''), '')}</label>
+        <button type="button" class="btn primary" onclick="addKey()">Сохранить ключ</button>
       </div>
-    </div>
-    <div class="card">
+    </section>
+    <div class="card console-panel console-table-scroll console-entity-table">
       <table>
-        <thead><tr><th style="width:20px"></th><th>Название</th><th>Тариф</th><th>Токенов</th><th></th></tr></thead>
+        <thead><tr><th>Название</th><th>Статус</th><th>Тариф</th><th>Токенов</th><th>Действия</th></tr></thead>
         <tbody>
           ${keys.map((k) => {
             const dot = k.disabled
@@ -610,10 +680,10 @@ async function renderKeys(main) {
             const tip = dot[1] + (k.status_text ? ': ' + k.status_text : '');
             return `
             <tr>
-              <td><span class="dot ${dot[0]}" title="${esc(tip)}"></span></td>
-              <td>${esc(k.name)}</td>
-              <td class="small muted">${esc(k.tariff_label || '—')}</td>
-              <td>${tokens.filter((t) => t.key_id === k.id).length}</td>
+              <td><button type="button" class="console-link" onclick="openKey(${k.id})">${esc(k.name)}</button></td>
+              <td><span class="badge ${dot[0]}" title="${esc(tip)}">${esc(dot[1])}</span></td>
+              <td class="small muted" data-label="Тариф">${esc(k.tariff_label || '—')}</td>
+              <td data-label="Токенов">${tokens.filter((t) => t.key_id === k.id).length}</td>
               <td class="actions">
                 ${iconBtn('refresh', 'Обновить бюджет', `refreshKey(${k.id})`)}
                 ${iconBtn('chart', 'Статистика', `openKey(${k.id})`)}
@@ -715,7 +785,6 @@ async function deleteKey(id) {
     title: 'Удалить ключ?',
     text: 'Ключ удалится вместе с его токенами, сессиями и историей квоты. Отключить без удаления можно через диалог ключа.',
     ok: 'Удалить',
-    okIcon: 'trash',
     danger: true,
   });
   if (!ok) return;
@@ -730,166 +799,187 @@ async function deleteKey(id) {
 
 async function openKeyEdit(id) {
   const k = (state.keys || []).find((x) => x.id === id);
-  if (!k) return;
-  // Ключ показываем сразу целиком: поле и есть ключ, менять — прямо в нём.
-  let secret = '';
-  try {
-    secret = (await api('/api/keys/' + id + '/reveal', { method: 'POST' })).key || '';
-  } catch (e) {
-    toast('Не удалось расшифровать ключ: ' + e.message, true);
-  }
+  if (!k || document.getElementById('key-modal')) return;
   const wrap = document.createElement('div');
   wrap.className = 'modal-backdrop';
   wrap.id = 'key-modal';
-  wrap.dataset.secret = secret;
   const tokenCount = (state.tokens || []).filter((t) => t.key_id === id).length;
-  wrap.innerHTML = `
-    <div class="modal">
-      <div class="row dialog-heading">
-        <h2>Изменить ключ ${infoBtn('Измените значение ключа и сохраните — ключ заменится. Маску ключа в списке увидите, если не удалось его расшифровать. При доступе к админке по сети нужен HTTPS.', 'Про изменение ключа')}</h2>
-        <div class="row dialog-heading-actions">
-          <label class="switch" title="Включить или отключить ключ — шлюз перестанет отдавать его токенам">
-            <input type="checkbox" id="e_enabled" ${k.disabled ? '' : 'checked'}>
-            <span class="track"><span class="knob"></span></span>
-            <span class="switch-label">включён</span>
-          </label>
-          ${iconBtn('clear', 'Закрыть без сохранения', 'closeKeyEdit()')}
-        </div>
-      </div>
-      <div class="grid">
+  wrap.innerHTML = consoleDialog('Изменить ключ', `
+      <div class="dialog-form-grid">
         <label>Название<input id="e_name" value="${esc(k.name)}"></label>
-        <label>Тариф${ddHTML('e_tariff', tariffOpts(k.tariff_label), k.tariff_label || '', '')}</label>
-        <label>Ключ Напарника
-          <div class="row" style="gap:6px;flex-wrap:nowrap">
-            <input id="e_key" class="mono" value="${esc(secret || k.key_hint)}" style="flex:1" ${secret ? '' : 'readonly'}>
-            ${iconBtn('copy', 'Копировать ключ', 'copyKeyField()')}
-          </div>
-        </label>
+        <label>Тариф${ddHTML('e_tariff', tariffOpts(k.tariff_label), k.tariff_label || '')}</label>
       </div>
-      <p class="muted small" style="margin:14px 0 0">Статус: ${esc(keyStatusText(k))} · токенов ${tokenCount}
-        · создан ${fmtTime(k.created_at)}</p>
-      <div class="row" style="justify-content:flex-end;margin-top:18px">
-        ${iconBtn('save', 'Сохранить ключ', `saveKeyEdit(${k.id})`, 'primary')}
-      </div>
-    </div>`;
-  wrap.addEventListener('click', (ev) => { if (ev.target === wrap) closeKeyEdit(); });
-  document.body.appendChild(wrap);
-  document.getElementById('e_name').focus();
+      <section class="dialog-section">
+        <div class="row dialog-section-heading"><h3>Доступ</h3>
+          <label class="switch" title="Отключение ключа остановит запросы его токенов">
+            <input type="checkbox" id="e_enabled" aria-label="Ключ включён" onchange="syncDialogSwitch(this)" ${k.disabled ? '' : 'checked'}>
+            <span class="track"><span class="knob"></span></span>
+            <span class="switch-label">${k.disabled ? 'Выключен' : 'Включён'}</span>
+          </label>
+        </div>
+        <label for="e_key">Ключ Напарника</label>
+        <div class="dialog-field-actions">
+          <input id="e_key" class="mono" value="${esc(k.key_hint)}" autocomplete="off" spellcheck="false" readonly>
+          <button type="button" class="btn ghost" data-key-copy onclick="copyKeyField()" disabled>Копировать</button>
+        </div>
+      </section>
+      <p class="dialog-meta muted small">Статус: ${esc(keyStatusText(k))} · токенов ${tokenCount} · создан ${fmtTime(k.created_at)}</p>
+      <p class="field-error" data-dialog-error role="alert" hidden></p>`,
+    iconBtn('save', 'Сохранить', { 'data-dialog-save': '', onclick: `saveKeyEdit(${k.id})` }, 'primary'),
+    { subtitle: k.name });
+  mountDialog(wrap, closeKeyEdit, '#e_name');
+  try {
+    const { key } = await api('/api/keys/' + id + '/reveal', { method: 'POST' });
+    if (wrap.isConnected && key) {
+      wrap.dataset.secret = key;
+      const field = wrap.querySelector('#e_key');
+      field.value = key;
+      field.readOnly = false;
+      wrap.querySelector('[data-key-copy]').disabled = false;
+    }
+  } catch (e) {
+    if (wrap.isConnected) showDialogError(wrap, 'Не удалось расшифровать ключ: ' + e.message);
+  }
 }
 
 function closeKeyEdit() {
-  const el = document.getElementById('key-modal');
-  if (el) el.remove();
+  removeDialog(document.getElementById('key-modal'));
 }
 
 function copyKeyField() {
   const input = document.getElementById('e_key');
-  if (!input) return;
+  if (!input || input.readOnly) return;
   copy(input.value);
 }
 
 async function saveKeyEdit(id) {
+  const wrap = document.getElementById('key-modal');
+  if (!wrap) return;
+  const save = wrap.querySelector('[data-dialog-save]');
+  if (save.disabled) return;
   const name = document.getElementById('e_name').value.trim();
   const tariff = ddValue('e_tariff');
-  const keyVal = document.getElementById('e_key').value.trim();
-  const original = document.getElementById('key-modal').dataset.secret || '';
+  const field = wrap.querySelector('#e_key');
+  const keyVal = field.value.trim();
   const body = { name, tariff_label: tariff };
-  if (keyVal && keyVal !== original) body.key = keyVal;
+  if (!field.readOnly && keyVal && keyVal !== wrap.dataset.secret) body.key = keyVal;
   const chk = document.getElementById('e_enabled');
   if (chk) body.disabled = !chk.checked;
+  save.disabled = true;
+  showDialogError(wrap, '');
   try {
     await api('/api/keys/' + id, { method: 'PATCH', body });
-    closeKeyEdit();
+    removeDialog(wrap);
     toast(body.key ? 'Ключ заменён' : 'Сохранено');
-    go('keys');
-  } catch (e) { toast(e.message, true); }
+    if (state.view === 'keys' && !document.getElementById('key-modal')) go('keys');
+  } catch (e) {
+    if (wrap.isConnected) showDialogError(wrap, e.message);
+    else toast(e.message, true);
+  } finally {
+    save.disabled = false;
+  }
 }
 
 /* ---------- статистика ключа ---------- */
 
 async function openKey(id) {
+  if (state.keyID !== id) state.usageTokenId = '';
   state.keyID = id;
   await go('key');
 }
 
-async function renderKeyUsage(main) {
-  const u = await api('/api/keys/' + state.keyID + '/usage?range=' + state.usageRange);
+const KEY_RANGES = {
+  '24h': { label: 'Сутки', bucketHours: 1 },
+  '7d': { label: 'Неделя', bucketHours: 6 },
+  '30d': { label: 'Месяц', bucketHours: 24 },
+};
+
+async function renderKeyUsage(main, revision) {
+  const tokenId = state.usageTokenId;
+  const params = new URLSearchParams({ range: state.usageRange });
+  if (tokenId) params.set('token_id', tokenId);
+  const u = await api('/api/keys/' + state.keyID + '/usage?' + params);
+  if (revision !== state.viewRevision) return;
   const c = u.current;
   const e = u.estimate || {};
+  const usage = u.usage;
+  const total = usage.prompt_tokens + usage.completion_tokens;
+  const cachedPct = usage.prompt_tokens > 0 ? fmtPct(usage.cached_tokens / usage.prompt_tokens * 100) : '—';
+  const countTokens = (t) => t.prompt_tokens + t.completion_tokens;
+  const tokens = [...(u.by_token || [])].sort((a, b) => countTokens(b) - countTokens(a));
+  const chartUsage = tokenId ? tokens.find((t) => String(t.token_id) === tokenId) : usage;
+  const from = Date.parse(u.period_start);
+  const until = Date.parse(u.period_end);
+  const { bucketHours } = KEY_RANGES[state.usageRange];
+  const level = u.key.disabled ? '' : u.key.status === 'active' ? 'ok' : 'warn';
 
   main.innerHTML = `
-    <header class="row key-usage-heading">
+    <header class="row page-heading key-usage-heading">
       ${iconBtn('back', 'Вернуться к списку ключей', "go('keys')")}
       <h1>${esc(u.key.name)}</h1>
+      <span class="badge ${level}">${esc(u.key.disabled ? 'Отключён' : statusLabel(u.key.status))}</span>
+      <span class="spacer"></span>
+      <div class="tabs console-range" role="group" aria-label="Период статистики">
+      ${Object.entries(KEY_RANGES).map(([r, range]) =>
+        `<button type="button" aria-pressed="${state.usageRange === r}" class="${state.usageRange === r ? 'active' : ''}" onclick="setRange('${r}')">${range.label}</button>`).join('')}
+      </div>
     </header>
 
-    <div class="tabs">
-      ${['24h', '7d', '30d'].map((r) =>
-        `<button class="${state.usageRange === r ? 'active' : ''}" onclick="setRange('${r}')">${r === '24h' ? 'Сутки' : r === '7d' ? 'Неделя' : 'Месяц'}</button>`).join('')}
+    <div class="console-summary key-metrics">
+      <div><span>Запросы</span><strong>${fmtNum(usage.requests)}</strong>
+        <small>${usage.requests ? 'Успешных ' + fmtPct(usage.success_pct) : '—'}</small></div>
+      <div><span>Всего токенов</span><strong>${fmtNum(total)}</strong></div>
+      <div><span>Средняя задержка</span><strong>${usage.requests ? fmtLogLatency(usage.avg_latency_ms) : '—'}</strong></div>
+      <div><span>Из кэша</span><strong>${cachedPct}</strong><small>${fmtNum(usage.cached_tokens)} входных токенов из кэша</small></div>
     </div>
 
-    ${c ? `
-    <div class="grid cols2">
-      <div class="card">
-        <h3>Окно 5 часов</h3>
-        <div class="metric">${fmtPct(c.used_5h)} <small>израсходовано</small></div>
-        ${bar(c.used_5h)}
-        <div class="row small muted" style="margin-top:8px">
-          <span>осталось ${fmtPct(c.remaining_5h)}</span><span class="spacer"></span>
-          <span>сброс ${fmtTime(c.resets_5h)} (через ${until(c.resets_5h)})</span>
+    <div class="key-usage-grid">
+      <section class="card console-panel key-activity">
+        <div class="row card-head"><h2>Расход токенов</h2><span class="spacer"></span><span class="muted small">Шаг ${bucketHours} ч</span></div>
+        <label class="inline-label key-chart-filter">Токен
+          <select id="key-chart-token" onchange="setUsageToken(this.value)">
+            <option value="">Все токены ключа</option>
+            ${tokens.map((t) => `<option value="${t.token_id}" ${String(t.token_id) === tokenId ? 'selected' : ''}>${esc(t.token_name || '#' + t.token_id)}</option>`).join('')}
+            ${tokenId && !chartUsage ? `<option value="${esc(tokenId)}" selected>#${esc(tokenId)}</option>` : ''}
+          </select>
+        </label>
+        ${keyUsageChart(u, bucketHours, tokenId)}
+        <div class="key-usage-breakdown">
+          <div><span class="muted small">Входные</span><strong>${fmtNum(chartUsage?.prompt_tokens || 0)}</strong></div>
+          <div><span class="muted small">Выходные</span><strong>${fmtNum(chartUsage?.completion_tokens || 0)}</strong></div>
+          <div><span class="muted small">Из кэша</span><strong>${fmtNum(chartUsage?.cached_tokens || 0)}</strong></div>
         </div>
-      </div>
-      <div class="card">
-        <h3>Недельное окно</h3>
-        <div class="metric">${fmtPct(c.used_week)} <small>израсходовано</small></div>
-        ${bar(c.used_week)}
-        <div class="row small muted" style="margin-top:8px">
-          <span>осталось ${fmtPct(c.remaining_week)}</span><span class="spacer"></span>
-          <span>сброс ${fmtTime(c.resets_week)} (через ${until(c.resets_week)})</span>
-        </div>
-      </div>
-    </div>` : '<div class="card muted">Замеров бюджета пока нет.</div>'}
-
-    <div class="grid cols3">
-      <div class="card"><h3>Запросов</h3><div class="metric">${fmtNum(u.usage.requests)}</div>
-        <div class="small muted">успешных ${fmtPct(u.usage.success_pct)}</div></div>
-      <div class="card"><h3>Токенов</h3><div class="metric">${fmtNum(u.usage.prompt_tokens + u.usage.completion_tokens)}</div>
-        <div class="small muted">prompt ${fmtNum(u.usage.prompt_tokens)} · completion ${fmtNum(u.usage.completion_tokens)}</div></div>
-      <div class="card"><h3>Средний ответ</h3><div class="metric">${fmtNum(u.usage.avg_latency_ms)} <small>мс</small></div></div>
+      </section>
+      <section class="card console-panel key-budget">
+        <div class="row card-head"><h2>Лимиты ключа</h2><span class="spacer"></span>
+          ${c?.measured_at ? `<span class="muted small">Замер ${fmtTime(c.measured_at)}</span>` : ''}</div>
+        ${c ? keyBudgetWindow('За 5 часов', c.used_5h, c.remaining_5h, c.resets_5h) +
+          keyBudgetWindow('За неделю', c.used_week, c.remaining_week, c.resets_week) : '<p class="muted small">Замеров бюджета пока нет.</p>'}
+        ${c ? `<details class="key-budget-estimate"><summary>Оценка остатка</summary>
+          ${e.percent_per_request ? `<p>Около <strong>${fmtNum(e.requests_left)}</strong> запросов до исчерпания недельного лимита.</p>
+            ${e.exhaust_at ? `<p>При текущем темпе лимит закончится около ${fmtTime(e.exhaust_at)}.</p>` : ''}`
+            : '<p>Для прогноза нужны два замера бюджета и хотя бы один запрос.</p>'}
+          ${e.note ? `<p>${esc(e.note)}</p>` : ''}</details>` : ''}
+      </section>
     </div>
 
-    <div class="grid cols2">
-    <div class="card">
-      <h3>Расход по времени</h3>
-      ${chart(u.series)}
-    </div>
-
-    <div class="card">
-      <h3>Оценка остатка</h3>
-      ${e.percent_per_request
-        ? `<div class="row"><span class="metric">${e.percent_per_request.toFixed(3).replace('.', ',')}%</span>
-             <span class="muted">на запрос · примерно ${fmtNum(e.requests_left)} запросов до 100% недельного окна</span></div>
-           ${e.exhaust_at ? '<p class="small muted">При текущем темпе окно закончится около ' + fmtTime(e.exhaust_at) + '</p>' : ''}`
-        : '<p class="muted small">Недостаточно данных для оценки — нужно минимум два замера бюджета и хотя бы один запрос.</p>'}
-      <p class="small muted" style="margin-bottom:0">${esc(e.note || '')}</p>
-    </div>
-    </div>
-
-    <div class="card">
-      <h3>По токенам</h3>
-      <table>
-        <thead><tr><th>Токен</th><th>Провайдер</th><th>Запросов</th><th>Токенов</th><th>Последний</th></tr></thead>
+    <section class="card console-panel key-token-panel">
+      <div class="row card-head"><h2>Расход по токенам</h2></div>
+      <div class="console-table-scroll console-entity-table key-token-table">
+      <table aria-label="Расход по токенам">
+        <thead><tr><th>Токен</th><th>Провайдер</th><th>Запросы</th><th>Токены</th><th>Доля расхода</th><th>Последний запрос</th></tr></thead>
         <tbody>
-          ${(u.by_token || []).map((t) => `<tr>
-            <td>${esc(t.token_name)}</td>
+          ${tokens.map((t) => `<tr>
+            <td><button type="button" class="console-link" onclick="openActivityInterval(${from}, ${until}, ${t.token_id}, ${u.key.id})">${esc(t.token_name || '#' + t.token_id)}</button></td>
             <td class="muted small">${esc(providerLabel(t.provider))}</td>
-            <td>${fmtNum(t.requests)}</td>
-            <td>${fmtNum(t.prompt_tokens + t.completion_tokens)}</td>
-            <td class="small muted">${fmtTime(t.last_used_at)}</td>
-          </tr>`).join('') || '<tr><td colspan="5" class="muted">Нет данных</td></tr>'}
+            <td data-label="Запросы">${fmtNum(t.requests)}</td>
+            <td data-label="Токены">${fmtNum(countTokens(t))}</td>
+            <td data-label="Доля расхода">${total ? fmtPct(countTokens(t) / total * 100) : '—'}</td>
+            <td class="small muted" data-label="Последний запрос">${fmtTime(t.last_used_at)}</td>
+          </tr>`).join('') || '<tr><td colspan="6" class="muted">Нет данных за период</td></tr>'}
         </tbody>
-      </table>
-    </div>`;
+      </table></div>
+    </section>`;
 }
 
 function setRange(r) {
@@ -897,73 +987,105 @@ function setRange(r) {
   go('key');
 }
 
-function chart(series) {
-  if (!series || !series.length) return '<p class="muted small">Нет данных за период.</p>';
-  const w = 800, h = 120, pad = 6;
-  const maxTokens = Math.max(1, ...series.map((p) => p.tokens || 0));
-  const step = series.length > 1 ? (w - pad * 2) / (series.length - 1) : 0;
-  const points = series.map((p, i) => {
-    const x = pad + i * step;
-    const y = h - pad - ((p.tokens || 0) / maxTokens) * (h - pad * 2);
-    return x.toFixed(1) + ',' + y.toFixed(1);
-  }).join(' ');
-  const area = pad + ',' + (h - pad) + ' ' + points + ' ' + (pad + (series.length - 1) * step).toFixed(1) + ',' + (h - pad);
-  return `<svg class="chart" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
-    <defs>
-      <linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="#4c8dff" stop-opacity="0.28"></stop>
-        <stop offset="100%" stop-color="#4c8dff" stop-opacity="0"></stop>
-      </linearGradient>
-    </defs>
-    <line class="axis" x1="0" y1="${h - pad}" x2="${w}" y2="${h - pad}"></line>
-    <polygon class="area" points="${area}"></polygon>
-    <polyline points="${points}"></polyline>
-  </svg>
-  <div class="row small muted"><span>макс. ${fmtNum(maxTokens)} токенов/час</span><span class="spacer"></span>
-  <span>${series.length} ${plural(series.length, 'точка', 'точки', 'точек')}</span></div>`;
+async function setUsageToken(tokenId) {
+  state.usageTokenId = tokenId;
+  await go('key');
+  if (state.view === 'key' && state.usageTokenId === tokenId) {
+    document.getElementById('key-chart-token')?.focus();
+  }
+}
+
+function keyBudgetWindow(label, used, remaining, reset) {
+  const resetLabel = reset
+    ? `Сброс ${fmtTime(reset)}${new Date(reset).getTime() > Date.now() ? ' · через ' + until(reset) : ''}`
+    : 'Время сброса не указано';
+  return `<div class="key-budget-window">
+    <div class="row"><h3>${label}</h3><span class="spacer"></span><strong>${fmtPct(used)}</strong></div>
+    ${bar(used)}
+    <div class="row muted small"><span>Осталось ${fmtPct(remaining)}</span><span class="spacer"></span><span>${resetLabel}</span></div>
+  </div>`;
+}
+
+function keyUsageChart(u, bucketHours, tokenId) {
+  const hour = 3600000;
+  const since = Date.parse(u.period_start);
+  const start = Math.floor(since / hour) * hour;
+  const end = Date.parse(u.period_end);
+  const step = bucketHours * hour;
+  const size = Math.ceil((end - start) / step);
+  if (!u.series?.some((point) => point.tokens > 0) || !Number.isInteger(size) || size < 1 || size > 32) {
+    return '<p class="muted small key-chart-empty">За выбранный период расхода токенов нет.</p>';
+  }
+  const bins = Array.from({ length: size }, () => 0);
+  for (const point of u.series) {
+    const index = Math.floor((new Date(point.ts).getTime() - start) / step);
+    if (index >= 0 && index < size) bins[index] += point.tokens || 0;
+  }
+  const peak = Math.max(1, ...bins);
+  const compact = new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 });
+  const axisLabel = new Intl.DateTimeFormat('ru-RU', bucketHours === 1 ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit' });
+  const marks = [0, 1, 2, 3].map((i) => axisLabel.format(start + (end - start) * i / 3));
+  return `<div class="key-chart" role="group" aria-label="Расход токенов по интервалам. Пиковое значение ${fmtNum(peak)}">
+    <div class="key-chart-scale muted small"><span>${compact.format(peak)}</span><span>${compact.format(peak / 2)}</span><span>0</span></div>
+    <div class="key-chart-plot" style="--key-chart-bins:${size}">
+      ${bins.map((value, i) => {
+        if (!value) return '<span aria-hidden="true"></span>';
+        const from = Math.max(since, start + i * step);
+        const until = Math.min(end, start + (i + 1) * step);
+        const label = `${fmtTime(from)} – ${fmtTime(until)} · ${fmtNum(value)} токенов`;
+        return `<button type="button" title="${esc(label)}" aria-label="${esc('Открыть журнал: ' + label)}"
+          onclick="openActivityInterval(${from}, ${until}, ${Number(tokenId)}, ${u.key.id})"><i aria-hidden="true" style="--key-chart-height:${value / peak * 100}%"></i></button>`;
+      }).join('')}
+    </div>
+    <div class="key-chart-axis muted small">${marks.map((text) => `<span>${text}</span>`).join('')}</div>
+  </div>`;
 }
 
 /* ---------- токены ---------- */
 
-async function renderTokens(main) {
+async function renderTokens(main, revision) {
   const [tokens, keys] = await Promise.all([api('/api/tokens'), api('/api/keys')]);
+  if (revision !== state.viewRevision) return;
   state.tokens = tokens;
   state.keys = keys;
   const keyName = (id) => (keys.find((k) => k.id === id) || {}).name || '—';
   const keyHint = (id) => (keys.find((k) => k.id === id) || {}).key_hint || '';
 
   main.innerHTML = `
-    <h1>Токены для IDE</h1>
-    <div class="card">
-      <h3>Выпустить токен ${infoBtn('Один ключ Напарника может иметь сколько угодно токенов — по одному на IDE или разработчика.', 'Про токены')}</h3>
-      <div class="row">
-        ${ddHTML('tkey', keys.map((k) => ({ value: String(k.id), label: k.name + ' · ' + k.key_hint })), keys[0] ? String(keys[0].id) : '', 'flex:1.4;min-width:220px')}
-        <input id="tname" placeholder="Название (например, «Cline, ноутбук»)" style="flex:2;min-width:200px">
-        ${ddHTML('tprovider', PROVIDERS, '', 'flex:1;min-width:210px')}
-        ${ddHTML('tmode', [
+    <header class="row page-heading"><h1>Токены для IDE</h1>
+      ${keys.length ? '<button type="button" class="btn primary" onclick="openConsoleForm(\'console-add-token\')">Выпустить токен</button>'
+        : '<button type="button" class="btn primary" onclick="go(\'keys\')">Добавить ключ</button>'}
+    </header>
+    ${keys.length ? `<section class="card console-panel console-entry" id="console-add-token" ${tokens.length ? 'hidden' : ''}>
+      <div class="row card-head"><h2>Новый токен</h2></div>
+      <div class="console-form-grid">
+        <label>Название<input id="tname" placeholder="Например, «Cline, ноутбук»"></label>
+        <label>Ключ${ddHTML('tkey', keys.map((k) => ({ value: String(k.id), label: k.name + ' · ' + k.key_hint })), String(keys[0].id))}</label>
+        <label>Провайдер${ddHTML('tprovider', PROVIDERS, '')}</label>
+        <label>Поток${ddHTML('tmode', [
           { value: '', label: 'поток: как в настройках' },
           { value: 'final', label: 'final — цельным куском' },
           { value: 'deltas', label: 'deltas — по мере готовности' },
-        ], '', 'flex:1;min-width:200px')}
-        ${iconBtn('plus', 'Выпустить токен', 'addToken()', 'primary')}
+        ], '')}</label>
+        <button type="button" class="btn primary" onclick="addToken()">Создать</button>
       </div>
-    </div>
-    <div class="card">
+    </section>` : '<p class="muted">Чтобы выпустить токен, добавьте ключ Напарника.</p>'}
+    <div class="card console-panel console-table-scroll console-entity-table">
       <table>
-        <thead><tr><th style="width:20px"></th><th>Название</th><th>Ключ</th><th>Провайдер</th><th>Поток</th><th>Последний</th><th></th></tr></thead>
+        <thead><tr><th>Название</th><th>Статус</th><th>Ключ</th><th>Провайдер</th><th>Поток</th><th>Последний запрос</th><th>Действия</th></tr></thead>
         <tbody>
           ${tokens.map((t) => {
             const dot = t.revoked_at
               ? ['crit', 'отозван']
               : (t.enabled ? ['ok', 'активен'] : ['warn', 'выключен']);
             return `<tr>
-            <td><span class="dot ${dot[0]}" title="${dot[1]}"></span></td>
             <td>${esc(t.name)}</td>
-            <td class="small muted">${esc(keyName(t.key_id))}<br>
-              <span class="mono" style="font-size:11.5px;color:var(--muted-2)">${esc(keyHint(t.key_id))}</span></td>
-            <td class="small muted">${esc(providerLabel(t.provider))}</td>
-            <td>${streamIcon(t.stream_mode)}</td>
-            <td class="small muted">${fmtTime(t.last_used_at)}</td>
+            <td><span class="badge ${dot[0]}">${dot[1]}</span></td>
+            <td class="small muted" data-label="Ключ">${esc(keyName(t.key_id))}
+              ${keyHint(t.key_id) ? `<span class="mono entity-key-hint">${esc(keyHint(t.key_id))}</span>` : ''}</td>
+            <td class="small muted" data-label="Провайдер">${esc(providerLabel(t.provider))}</td>
+            <td data-label="Поток">${streamIcon(t.stream_mode)}</td>
+            <td class="small muted" data-label="Последний запрос">${fmtTime(t.last_used_at)}</td>
             <td class="actions">
               ${t.secret_available ? iconBtn('copy', 'Скопировать токен — можно передать сотруднику', `copyToken(${t.id})`) : ''}
               ${iconBtn('edit', 'Изменить токен: название, ключ, провайдер, поток', `openTokenEdit(${t.id})`)}
@@ -992,18 +1114,15 @@ async function addToken() {
 function showTokenModal(res) {
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
-  backdrop.innerHTML = `
-    <div class="modal">
-      <h2 style="margin-top:0">Токен создан</h2>
-      <p class="muted small">Значение показывается один раз — сохраните его в настройках IDE.</p>
-      <pre id="tokval">${esc(res.token)}</pre>
-      <div class="row">
-        ${iconBtn('copy', 'Скопировать токен', "copy(document.getElementById('tokval').textContent)", 'primary')}
-        <span class="spacer"></span>
-        ${iconBtn('check', 'Готово', "this.closest('.modal-backdrop').remove(); go('tokens')")}
-      </div>
-    </div>`;
-  document.body.appendChild(backdrop);
+  backdrop.innerHTML = consoleDialog('Токен создан',
+    `<p class="muted small">Скопируйте значение для настройки IDE.</p><pre id="tokval">${esc(res.token)}</pre>`,
+    `<button type="button" class="btn ghost" data-dialog-close>Готово</button>
+     <button type="button" class="btn primary" data-copy-token>Копировать токен</button>`);
+  backdrop.querySelector('[data-copy-token]').addEventListener('click', () => copy(res.token));
+  mountDialog(backdrop, () => {
+    removeDialog(backdrop);
+    if (state.view === 'tokens') go('tokens');
+  }, '[data-copy-token]');
 }
 
 async function toggleToken(id, enabled) {
@@ -1016,9 +1135,8 @@ async function toggleToken(id, enabled) {
 async function revokeToken(id) {
   const ok = await confirmDialog({
     title: 'Отозвать токен?',
-    text: 'IDE перестанет подключаться с этим токеном. Вернуть его нельзя — только выпустить новый или «Сгенерировать новый» в диалоге.',
+    text: 'IDE перестанет подключаться с этим токеном. Для восстановления доступа выпустите новый токен или перевыпустите этот в редакторе.',
     ok: 'Отозвать',
-    okIcon: 'revoke',
     danger: true,
   });
   if (!ok) return;
@@ -1039,7 +1157,7 @@ async function copyToken(id) {
 
 function openTokenEdit(id) {
   const t = (state.tokens || []).find((x) => x.id === id);
-  if (!t) return;
+  if (!t || document.getElementById('token-modal')) return;
   const keys = state.keys || [];
   const status = t.revoked_at
     ? 'отозван ' + fmtTime(t.revoked_at)
@@ -1047,56 +1165,65 @@ function openTokenEdit(id) {
   const wrap = document.createElement('div');
   wrap.className = 'modal-backdrop';
   wrap.id = 'token-modal';
-  wrap.innerHTML = `
-    <div class="modal">
-      <div class="row dialog-heading">
-        <h2>Изменить токен</h2>
-        <div class="row dialog-heading-actions">
-          <label class="switch" title="${t.revoked_at ? 'Токен отозван — включить нельзя, только перевыпустить' : 'Включить или выключить токен'}">
-            <input type="checkbox" id="te_enabled" ${t.enabled && !t.revoked_at ? 'checked' : ''} ${t.revoked_at ? 'disabled' : ''}>
-            <span class="track"><span class="knob"></span></span>
-            <span class="switch-label">включён</span>
-          </label>
-          ${iconBtn('clear', 'Закрыть без сохранения', 'closeTokenEdit()')}
-        </div>
-      </div>
-      <div class="grid">
+  wrap.innerHTML = consoleDialog('Изменить токен', `
+      <div class="dialog-form-grid">
         <label>Название<input id="te_name" value="${esc(t.name)}"></label>
         <label>Ключ Напарника${ddHTML('te_key',
-          keys.map((k) => ({ value: String(k.id), label: k.name + ' · ' + k.key_hint })),
-          String(t.key_id), '')}</label>
-        <label>Провайдер${ddHTML('te_provider', PROVIDERS, t.provider || '', '')}</label>
+          keys.length ? keys.map((k) => ({ value: String(k.id), label: k.name + ' · ' + k.key_hint })) : [{ value: String(t.key_id), label: 'Ключ №' + t.key_id }],
+          String(t.key_id))}</label>
+        <label>Провайдер${ddHTML('te_provider', PROVIDERS, t.provider || '')}</label>
         <label>Поток${ddHTML('te_stream', [
           { value: '', label: 'как в настройках' },
           { value: 'final', label: 'final — цельным куском' },
           { value: 'deltas', label: 'deltas — по мере готовности' },
-        ], t.stream_mode || '', '')}</label>
+        ], t.stream_mode || '')}</label>
       </div>
-      <label style="display:block;margin-top:14px">Токен
-        <div class="row" style="gap:6px;flex-wrap:nowrap">
-          <input id="te_token" readonly value="" placeholder="${t.secret_available ? 'нажмите «Показать», чтобы получить значение' : 'значение не сохранено — выпущен до этой версии'}" style="flex:1;min-width:200px">
-          ${iconBtn('eye', 'Показать значение', `revealTokenField(${t.id})`)}
-          ${iconBtn('copy', 'Копировать значение', 'copyTokenField()')}
-          ${iconBtn('rotate', 'Сгенерировать новый токен — старое значение перестанет работать', `rotateTokenField(${t.id})`)}
+      <section class="dialog-section">
+        <div class="row dialog-section-heading"><h3>Доступ</h3>
+          <label class="switch" title="${t.revoked_at ? 'Токен отозван — включить нельзя, только перевыпустить' : 'Включить или выключить токен'}">
+            <input type="checkbox" id="te_enabled" aria-label="Токен включён" onchange="syncDialogSwitch(this)"
+              ${t.enabled && !t.revoked_at ? 'checked' : ''} ${t.revoked_at ? 'disabled' : ''}>
+            <span class="track"><span class="knob"></span></span>
+            <span class="switch-label">${t.revoked_at ? 'Отозван' : t.enabled ? 'Включён' : 'Выключен'}</span>
+          </label>
         </div>
-      </label>
-      <p class="muted small">Префикс <span class="mono" id="te_prefix">${esc(t.prefix)}…</span> · создан ${fmtTime(t.created_at)}
-        · последний запрос ${fmtTime(t.last_used_at)} · ${esc(status)}</p>
-      <div class="row" style="justify-content:flex-end;margin-top:18px">
-        ${iconBtn('save', 'Сохранить токен', `saveTokenEdit(${t.id})`, 'primary')}
-      </div>
-    </div>`;
-  wrap.addEventListener('click', (ev) => { if (ev.target === wrap) closeTokenEdit(); });
-  document.body.appendChild(wrap);
-  document.getElementById('te_name').focus();
+        <label for="te_token">Токен</label>
+        <div class="dialog-field-actions">
+          <input id="te_token" class="mono" readonly autocomplete="off" placeholder="${t.secret_available ? 'Значение скрыто' : 'Значение не сохранено'}">
+          <button type="button" class="btn ghost" data-token-reveal onclick="revealTokenField(${t.id})" ${t.secret_available ? '' : 'disabled'}>Показать</button>
+          <button type="button" class="btn ghost" data-token-copy onclick="copyTokenField()" disabled>Копировать</button>
+        </div>
+        <p class="dialog-meta muted small">Префикс <span class="mono" id="te_prefix">${esc(t.prefix)}…</span>
+          · создан ${fmtTime(t.created_at)} · последний запрос ${fmtTime(t.last_used_at)}${t.revoked_at ? ` · <span data-token-revoked>${esc(status)}</span>` : ''}</p>
+        <button type="button" class="btn ghost" data-token-rotate onclick="rotateTokenField(${t.id})">Перевыпустить токен</button>
+      </section>
+      <p class="field-error" data-dialog-error role="alert" hidden></p>`,
+    iconBtn('save', 'Сохранить', { 'data-dialog-save': '', onclick: `saveTokenEdit(${t.id})` }, 'primary'),
+    { subtitle: t.name });
+  mountDialog(wrap, closeTokenEdit, '#te_name');
 }
 
 async function revealTokenField(id) {
+  const wrap = document.getElementById('token-modal');
+  if (!wrap) return;
+  const button = wrap.querySelector('[data-token-reveal]');
+  const rotate = wrap.querySelector('[data-token-rotate]');
+  if (button.disabled || rotate.disabled) return;
+  button.disabled = true;
+  rotate.disabled = true;
+  showDialogError(wrap, '');
   try {
     const res = await api('/api/tokens/' + id + '/reveal', { method: 'POST' });
-    const input = document.getElementById('te_token');
-    if (input) input.value = res.token;
-  } catch (e) { toast(e.message, true); }
+    if (wrap.isConnected) {
+      wrap.querySelector('#te_token').value = res.token;
+      wrap.querySelector('[data-token-copy]').disabled = !res.token;
+    }
+  } catch (e) {
+    if (wrap.isConnected) showDialogError(wrap, e.message);
+  } finally {
+    button.disabled = false;
+    rotate.disabled = false;
+  }
 }
 
 function copyTokenField() {
@@ -1106,31 +1233,65 @@ function copyTokenField() {
 }
 
 async function rotateTokenField(id) {
+  const wrap = document.getElementById('token-modal');
+  if (!wrap) return;
+  const rotate = wrap.querySelector('[data-token-rotate]');
+  const reveal = wrap.querySelector('[data-token-reveal]');
+  const save = wrap.querySelector('[data-dialog-save]');
+  if (rotate.disabled || save.disabled) return;
   const ok = await confirmDialog({
-    title: 'Сгенерировать новый токен?',
+    title: 'Перевыпустить токен?',
     text: 'Старое значение сразу перестанет работать, токен снова станет активным. Ключ, провайдер и поток сохранятся.',
-    ok: 'Сгенерировать',
-    okIcon: 'rotate',
+    ok: 'Перевыпустить',
+    danger: true,
   });
-  if (!ok) return;
+  if (!ok || !wrap.isConnected || rotate.disabled || save.disabled) return;
+  rotate.disabled = true;
+  save.disabled = true;
+  const wasDisabled = reveal.disabled;
+  reveal.disabled = true;
+  showDialogError(wrap, '');
   try {
     const res = await api('/api/tokens/' + id + '/rotate', { method: 'POST' });
-    const input = document.getElementById('te_token');
-    if (input) input.value = res.token;
-    const pref = document.getElementById('te_prefix');
-    if (pref) pref.textContent = res.prefix + '…';
+    const token = state.tokens.find((item) => item.id === id);
+    if (token) Object.assign(token, { prefix: res.prefix, enabled: true, revoked_at: null, secret_available: true });
+    if (wrap.isConnected) {
+      wrap.querySelector('#te_token').value = res.token;
+      wrap.querySelector('#te_prefix').textContent = res.prefix + '…';
+      wrap.querySelector('[data-token-revoked]')?.remove();
+      const enabled = wrap.querySelector('#te_enabled');
+      enabled.disabled = false;
+      enabled.checked = true;
+      syncDialogSwitch(enabled);
+      wrap.querySelector('[data-token-copy]').disabled = false;
+      reveal.disabled = false;
+    }
     toast('Новый токен сгенерирован — скопируйте его');
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    reveal.disabled = wasDisabled;
+    if (wrap.isConnected) showDialogError(wrap, e.message);
+    else toast(e.message, true);
+  } finally {
+    rotate.disabled = false;
+    save.disabled = false;
+  }
 }
 
 function closeTokenEdit() {
-  const el = document.getElementById('token-modal');
-  if (el) el.remove();
+  removeDialog(document.getElementById('token-modal'));
 }
 
 async function saveTokenEdit(id) {
+  const wrap = document.getElementById('token-modal');
+  if (!wrap) return;
+  const save = wrap.querySelector('[data-dialog-save]');
+  if (save.disabled) return;
   const name = document.getElementById('te_name').value.trim();
-  if (!name) return toast('Название не может быть пустым', true);
+  if (!name) {
+    showDialogError(wrap, 'Название не может быть пустым');
+    wrap.querySelector('#te_name').focus();
+    return;
+  }
   const body = {
     key_id: Number(ddValue('te_key')),
     name,
@@ -1140,33 +1301,49 @@ async function saveTokenEdit(id) {
   // Отозванный токен переключателем не оживить — флаг не отправляем.
   const chk = document.getElementById('te_enabled');
   if (chk && !chk.disabled) body.enabled = chk.checked;
+  save.disabled = true;
+  showDialogError(wrap, '');
   try {
     await api('/api/tokens/' + id, { method: 'PATCH', body });
-    closeTokenEdit();
+    removeDialog(wrap);
     toast('Сохранено');
-    go('tokens');
-  } catch (e) { toast(e.message, true); }
+    if (state.view === 'tokens' && !document.getElementById('token-modal')) go('tokens');
+  } catch (e) {
+    if (wrap.isConnected) showDialogError(wrap, e.message);
+    else toast(e.message, true);
+  } finally {
+    save.disabled = false;
+  }
 }
 
 /* ---------- сессии ---------- */
 
-async function renderSessions(main) {
+async function renderSessions(main, revision) {
   const [sessions, tokens] = await Promise.all([api('/api/sessions'), api('/api/tokens')]);
+  if (revision !== state.viewRevision) return;
   const tokenName = (id) => (tokens.find((t) => t.id === id) || {}).name || ('#' + id);
 
   main.innerHTML = `
-    <h1>Сессии ${infoBtn('Привязка клиентской сессии к диалогу Напарника. Сброс создаёт новый диалог при следующем запросе.', 'Про сессии')}</h1>
-    <div class="card">
-      <table>
-        <thead><tr><th>Токен</th><th>Протокол</th><th>Сессия</th><th>Диалог</th><th>Обновлена</th><th></th></tr></thead>
+    <header class="row page-heading">
+      <h1>Сессии ${infoBtn('Сброс удаляет привязку к диалогу Напарника. Следующий запрос создаст новый диалог.', 'Про сессии')}</h1>
+      <button type="button" id="reset-all-sessions" class="btn danger" onclick="resetAllSessions()" ${state.resettingSessions ? 'disabled' : ''}>
+        ${state.resettingSessions ? 'Разрываем сессии…' : 'Разорвать все сессии'}
+      </button>
+    </header>
+    <section class="card console-panel">
+      <div class="row card-head"><span class="muted small">${sessions.length === 200 ? 'Последние 200 сессий' : 'Сессий: ' + fmtNum(sessions.length)}</span>
+        <span class="spacer"></span>${iconBtn('refresh', 'Обновить сессии', "go('sessions')")}</div>
+      <div class="console-table-scroll console-entity-table console-session-table">
+      <table aria-label="Список сессий">
+        <thead><tr><th>Токен</th><th>Протокол</th><th>Сессия</th><th>Диалог</th><th>Обновлена</th><th>Действие</th></tr></thead>
         <tbody>
           ${sessions.map((s) => `<tr>
             <td>${esc(tokenName(s.token_id))}</td>
-            <td class="small muted">${esc(s.protocol)}</td>
-            <td class="mono small">${esc(String(s.session_id).slice(0, 24))}</td>
-            <td class="mono small muted">${esc(String(s.conversation).slice(0, 8))}…</td>
-            <td class="small muted">${fmtTime(s.updated_at)}</td>
-            <td style="text-align:right">
+            <td><span class="badge">${esc(LOG_PROTOCOLS[s.protocol] || s.protocol || '—')}</span></td>
+            <td class="mono small" data-label="Сессия" title="${esc(s.session_id)}">${esc(cutSessionID(s.session_id, 24))}</td>
+            <td class="mono small muted" data-label="Диалог" title="${esc(s.conversation)}">${esc(cutSessionID(s.conversation, 8))}</td>
+            <td class="small muted" data-label="Обновлена">${fmtTime(s.updated_at)}</td>
+            <td class="actions">
               ${iconBtn('unlink', 'Сбросить сессию — следующий запрос начнёт новый диалог', {
                 'data-reset-session': '', 'data-token-id': s.token_id,
                 'data-protocol': s.protocol, 'data-session-id': s.session_id,
@@ -1175,7 +1352,8 @@ async function renderSessions(main) {
           </tr>`).join('') || '<tr><td colspan="6" class="muted">Активных сессий нет</td></tr>'}
         </tbody>
       </table>
-    </div>`;
+      </div>
+    </section>`;
   main.querySelectorAll('[data-reset-session]').forEach((button) => {
     button.addEventListener('click', () => {
       const { tokenId, protocol, sessionId } = button.dataset;
@@ -1184,18 +1362,98 @@ async function renderSessions(main) {
   });
 }
 
+function cutSessionID(value, size) {
+  const id = String(value || '');
+  if (!id) return '—';
+  return id.length > size ? id.slice(0, size) + '…' : id;
+}
+
 async function resetSession(tokenID, protocol, sessionID) {
   try {
     await api('/api/sessions?token_id=' + tokenID + '&protocol=' + encodeURIComponent(protocol) +
       '&session_id=' + encodeURIComponent(sessionID), { method: 'DELETE' });
     toast('Сессия сброшена');
-    go('sessions');
+    if (state.view === 'sessions') go('sessions');
   } catch (e) { toast(e.message, true); }
+}
+
+async function resetAllSessions() {
+  if (state.resettingSessions) return;
+  const confirmed = await confirmDialog({
+    title: 'Разорвать все сессии?',
+    text: 'Текущие запросы завершатся. После сброса следующий запрос каждой сессии создаст новый диалог. Ключи, токены и журнал сохранятся.',
+    ok: 'Разорвать все сессии',
+    danger: true,
+  });
+  if (!confirmed || state.resettingSessions) return;
+  state.resettingSessions = true;
+  const button = document.getElementById('reset-all-sessions');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Разрываем сессии…';
+  }
+  try {
+    const result = await api('/api/sessions/all', { method: 'DELETE' });
+    toast('Сброшено сессий: ' + fmtNum(result.deleted));
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    state.resettingSessions = false;
+    if (state.view === 'sessions') go('sessions');
+  }
 }
 
 /* ---------- журнал ---------- */
 
 const LOG_PAGE_SIZE = 50;
+const LOG_PROTOCOLS = {
+  openai: 'OpenAI Chat', responses: 'OpenAI Responses', anthropic: 'Anthropic', gemini: 'Gemini',
+};
+
+function fmtLogLatency(ms) {
+  if (ms == null || ms < 0) return '—';
+  if (ms < 1000) return fmtNum(ms) + ' мс';
+  return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(ms / 1000) + ' с';
+}
+
+function logErrorLabel(e) {
+  if (e.status < 400) return 'Выполнен';
+  const labels = {
+    budget_exceeded: 'Исчерпан лимит', rate_limit_exceeded: 'Слишком много запросов',
+    no_active_tariff: 'Нет активного тарифа', timeout: 'Таймаут ответа',
+    invalid_token: 'Недействительный токен', protocol_not_allowed: 'Протокол не разрешён',
+    no_token: 'Не задан токен', recovery_pending: 'Ответ ещё восстанавливается',
+    upstream_error: 'Ошибка Напарника', invalid_request_error: 'Некорректный запрос',
+  };
+  const codes = { 401: 'Ошибка авторизации', 403: 'Доступ запрещён', 429: 'Лимит запросов', 502: 'Ошибка шлюза', 504: 'Таймаут ответа' };
+  return Object.hasOwn(labels, e.error_type) ? labels[e.error_type] : codes[e.status] || e.error_type || 'Ошибка запроса';
+}
+
+function localLogTime(date, withSeconds = false) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, withSeconds ? 19 : 16);
+}
+
+function openActivityInterval(from, until, tokenId = 0, keyId = 0) {
+  const start = new Date(from);
+  // График использует исключительную верхнюю границу, а журнал — включительную.
+  const end = new Date(new Date(until).getTime() - 1000);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end < start) return;
+  state.logFilter = {
+    tokenId: tokenId ? String(tokenId) : '', keyId: keyId ? String(keyId) : '', protocol: '', statusGroup: '',
+    from: localLogTime(start, true), to: localLogTime(end, true),
+    fromISO: start.toISOString(), toISO: end.toISOString(),
+  };
+  state.logOffset = 0;
+  state.logSelected = null;
+  go('logs');
+}
+
+function openErrorJournal(id = null) {
+  state.logFilter = { tokenId: '', protocol: '', statusGroup: 'errors', from: localLogTime(new Date(Date.now() - 86400000)), to: '' };
+  state.logOffset = 0;
+  state.logSelected = id;
+  go('logs');
+}
 
 function logFilterTime(value, upper) {
   const date = new Date(value);
@@ -1210,9 +1468,12 @@ function logFilterTime(value, upper) {
 function logQuery(extra) {
   const p = new URLSearchParams();
   const f = state.logFilter || {};
+  if (f.keyId) p.set('key_id', f.keyId);
   if (f.tokenId) p.set('token_id', f.tokenId);
-  if (f.from) p.set('from', logFilterTime(f.from, false));
-  if (f.to) p.set('to', logFilterTime(f.to, true));
+  if (f.protocol) p.set('protocol', f.protocol);
+  if (f.statusGroup) p.set('status_group', f.statusGroup);
+  if (f.from) p.set('from', f.fromISO || logFilterTime(f.from, false));
+  if (f.to) p.set('to', f.toISO || logFilterTime(f.to, true));
   if (extra) Object.entries(extra).forEach(([k, v]) => p.set(k, String(v)));
   return p.toString();
 }
@@ -1225,120 +1486,132 @@ function applyLogFilter() {
   const from = fromEl ? fromEl.value : '';
   const to = toEl ? toEl.value : '';
   const tokenId = ddValue('log-token') || '';
+  const previous = state.logFilter;
+  // datetime-local может убрать нулевые секунды из value.
+  const normalize = (value) => value.replace(/(T\d{2}:\d{2}):00$/, '$1');
+  const fromISO = normalize(from) === normalize(previous.from) ? previous.fromISO : undefined;
+  const toISO = normalize(to) === normalize(previous.to) ? previous.toISO : undefined;
   if ((from && isNaN(new Date(from))) || (to && isNaN(new Date(to)))) {
     toast('Укажите корректную дату и время', true);
     return;
   }
-  if (from && to && new Date(to) < new Date(from)) {
+  if (from && to && new Date(toISO || to) < new Date(fromISO || from)) {
     toast('Дата «по» раньше даты «с»', true);
     return;
   }
-  state.logFilter = { tokenId, from, to };
+  state.logFilter = { tokenId, keyId: previous.keyId, protocol: ddValue('log-protocol'), statusGroup: ddValue('log-status'), from, to, fromISO, toISO };
   state.logOffset = 0;
+  state.logSelected = null;
   go('logs');
 }
 
 function resetLogFilter() {
-  state.logFilter = { tokenId: '', from: '', to: '' };
+  state.logFilter = { tokenId: '', protocol: '', statusGroup: '', from: '', to: '' };
   state.logOffset = 0;
+  state.logSelected = null;
   go('logs');
 }
 
-async function renderLogs(main) {
-  const [keys, tokens] = await Promise.all([api('/api/keys'), api('/api/tokens')]);
+async function renderLogs(main, revision) {
   const size = LOG_PAGE_SIZE;
   if (state.logOffset < 0) state.logOffset = 0;
-  const res = await api('/api/logs?' + logQuery({ limit: size, offset: state.logOffset }));
+  const [keys, tokens, res] = await Promise.all([
+    api('/api/keys'), api('/api/tokens'), api('/api/logs?' + logQuery({ limit: size, offset: state.logOffset })),
+  ]);
+  if (state.view !== 'logs' || revision !== state.viewRevision) return;
+  const entries = res.entries || [];
   state.logTotal = res.total;
   // После очистки текущая страница могла оказаться за пределами журнала.
   if (res.total > 0 && state.logOffset >= res.total) {
     state.logOffset = Math.floor((res.total - 1) / size) * size;
-    return renderLogs(main);
+    return renderLogs(main, revision);
   }
   if (res.total === 0) state.logOffset = 0;
 
   // Записи и справочники держим в состоянии: карточка записи открывается по клику без запроса к серверу.
-  state.logEntries = res.entries;
+  state.logEntries = entries;
   state.logTokens = tokens;
   state.logKeys = keys;
 
   const tokenName = (id) => (tokens.find((t) => t.id === id) || {}).name || ('#' + id);
+  const keyId = state.logFilter.keyId;
+  const keyName = keys.find((key) => String(key.id) === keyId)?.name || '#' + keyId;
+  const filterTokens = tokens.filter((t) => !keyId || String(t.key_id) === keyId || String(t.id) === state.logFilter.tokenId);
   const cut = (s, n) => {
     const t = String(s || '');
     return t.length > n ? t.slice(0, n - 1) + '…' : t;
   };
   const from = res.total ? state.logOffset + 1 : 0;
-  const to = state.logOffset + res.entries.length;
+  const to = state.logOffset + entries.length;
   const prevOff = iconBtn('prev', 'Предыдущая страница', 'logsPage(-1)', '', state.logOffset <= 0);
   const nextOff = iconBtn('next', 'Следующая страница', 'logsPage(1)', '', to >= res.total);
 
   main.innerHTML = `
-    <h1>Журнал запросов ${infoBtn(
-      'Отбор действует на список, счётчик записей и выгрузку в CSV. Дата «по» включает указанную минуту целиком.<br><br>' +
-      'На странице до 50 записей. Нажмите на запись, чтобы прочитать последнюю реплику запроса (до 2000 символов).<br><br>' +
-      'CSV открывается в Excel. При удалении учитывается только число дней. Значение 0 удаляет весь журнал. Восстановить записи нельзя.',
+    <header class="row page-heading"><h1>Журнал запросов ${infoBtn(
+      'Фильтры действуют на список и выгрузку CSV. Нажмите на запись, чтобы открыть детали запроса.',
       'Справка по журналу запросов',
-    )}</h1>
+    )}</h1>${keyId ? `<span class="badge">Ключ: ${esc(keyName)}</span>` : ''}</header>
 
     <section class="card settings-section card-compact" aria-label="Отбор и действия журнала">
       <div class="card-head log-toolbar">
         <div class="row log-filter">
           ${ddHTML('log-token', [{ value: '', label: 'Все токены' }].concat(
-            tokens.map((t) => ({ value: String(t.id), label: t.name || ('#' + t.id) }))
+            filterTokens.map((t) => ({ value: String(t.id), label: t.name || ('#' + t.id) }))
           ), state.logFilter.tokenId)}
+          ${ddHTML('log-protocol', [{ value: '', label: 'Все протоколы' }].concat(
+            Object.entries(LOG_PROTOCOLS).map(([value, label]) => ({ value, label }))
+          ), state.logFilter.protocol)}
+          ${ddHTML('log-status', [
+            { value: '', label: 'Все статусы' },
+            { value: 'errors', label: 'Только ошибки' },
+            { value: 'success', label: 'Успешные' },
+          ], state.logFilter.statusGroup)}
           <label class="inline-label">с
-            <input id="log-from" type="datetime-local" value="${esc(state.logFilter.from)}">
+            <input id="log-from" type="datetime-local" step="1" value="${esc(state.logFilter.from)}">
           </label>
           <label class="inline-label">по
-            <input id="log-to" type="datetime-local" value="${esc(state.logFilter.to)}">
+            <input id="log-to" type="datetime-local" step="1" value="${esc(state.logFilter.to)}">
           </label>
           <div class="row log-filter-actions">
             ${iconBtn('clear', 'Сбросить отбор', 'resetLogFilter()')}
             ${iconBtn('check', 'Применить отбор', 'applyLogFilter()', 'primary')}
+            ${iconBtn('download', 'Выгрузить CSV', 'exportLogs()')}
           </div>
-        </div>
-        <div class="row log-tools">
-          <label class="inline-label">Удалить записи старше
-            <input id="log-days" type="number" min="0" max="3650" step="1" value="30">
-            дней
-          </label>
-          ${iconBtn('trash', 'Удалить записи', 'purgeLogs()', 'danger')}
-          ${iconBtn('download', 'Выгрузить журнал в CSV', 'exportLogs()')}
         </div>
       </div>
     </section>
 
-    <section class="card settings-section" aria-label="Записи журнала">
+    <section class="card console-panel" aria-label="Записи журнала">
       <div class="card-head">
-        <span class="muted small">Всего записей: ${fmtNum(res.total)}</span>
+        <span class="muted small">${res.total ? `${fmtNum(from)}–${fmtNum(to)} из ${fmtNum(res.total)}` : 'Нет записей'}</span>
         <span class="spacer"></span>
-        ${res.total ? `<span class="muted small">${fmtNum(from)}–${fmtNum(to)} из ${fmtNum(res.total)}</span>` : ''}
         ${iconBtn('refresh', 'Обновить список', "go('logs')")}
         ${prevOff}
         ${nextOff}
       </div>
-      <table>
-        <thead><tr><th>Время</th><th>Токен</th><th>Запрос</th><th>Протокол</th><th>Статус</th><th>Токены</th><th>мс</th><th></th></tr></thead>
+      <div class="console-table-scroll"><table>
+        <thead><tr><th>Время</th><th>Токен</th><th class="log-col-prompt">Запрос</th><th class="log-col-protocol">Протокол</th><th>Статус</th><th class="log-col-tokens">Токены</th><th>Задержка</th><th></th></tr></thead>
         <tbody>
-          ${res.entries.map((e) => `<tr class="row-click" tabindex="0"
-              onclick="openLogEntry(${e.id})"
-              onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openLogEntry(${e.id})}">
+          ${entries.map((e) => `<tr class="row-click" data-log-id="${e.id}" onclick="openLogEntry(${e.id})">
             <td class="small">${fmtTime(e.ts)}</td>
             <td class="small">${esc(tokenName(e.token_id))}</td>
-            <td class="small log-prompt" title="${esc(e.prompt || '')}">${e.prompt
+            <td class="small log-col-prompt log-prompt" title="${esc(e.prompt || '')}">${e.prompt
               ? esc(cut(e.prompt, 90))
               : '<span class="muted">—</span>'}</td>
-            <td class="small muted">${esc(e.protocol)}${e.stream ? ' · SSE' : ''}</td>
+            <td class="small muted log-col-protocol">${esc(LOG_PROTOCOLS[e.protocol] || e.protocol || '—')}${e.stream ? ' · SSE' : ''}</td>
             <td class="small">${e.status >= 400
-              ? '<span class="badge crit">' + e.status + ' ' + esc(e.error_type || '') + '</span>'
+              ? '<span class="badge crit" title="' + esc(logErrorLabel(e)) + '">' + e.status + '</span>'
               : '<span class="badge ok">' + e.status + '</span>'}</td>
-            <td class="small">${fmtNum(e.prompt_tokens + e.completion_tokens)}</td>
-            <td class="small muted">${e.latency_ms}</td>
-            <td class="small muted">${iconBtn('eye', 'Показать подробности записи', `openLogEntry(${e.id})`)}</td>
+            <td class="small log-col-tokens">${fmtNum(e.prompt_tokens + e.completion_tokens)}</td>
+            <td class="small muted">${fmtLogLatency(e.latency_ms)}</td>
+            <td class="small muted">${iconBtn('eye', 'Показать подробности записи', {
+              onclick: `openLogEntry(${e.id})`, 'aria-haspopup': 'dialog',
+            })}</td>
           </tr>`).join('') || '<tr><td colspan="8" class="muted">Записей нет</td></tr>'}
         </tbody>
-      </table>
+      </table></div>
     </section>`;
+  if (state.logSelected != null) openLogEntry(state.logSelected);
 }
 
 // logsPage переключает страницу журнала: -1 — назад, 1 — вперёд.
@@ -1350,6 +1623,7 @@ function logsPage(delta) {
     off = Math.floor((state.logTotal - 1) / size) * size;
   }
   state.logOffset = off;
+  state.logSelected = null;
   go('logs');
 }
 
@@ -1376,7 +1650,6 @@ async function purgeLogs() {
       ? 'Будут удалены все записи журнала. Отменить это действие нельзя.'
       : `Будут удалены записи старше ${days} дн. Отменить это действие нельзя.`,
     ok: 'Удалить',
-    okIcon: 'trash',
     danger: true,
   });
   if (!ok) return;
@@ -1384,7 +1657,8 @@ async function purgeLogs() {
     const r = await api('/api/logs/purge', { method: 'POST', body: { days } });
     toast('Удалено записей: ' + fmtNum(r.deleted));
     state.logOffset = 0;
-    go('logs');
+    state.logSelected = null;
+    state.overviewErrors = [];
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1400,43 +1674,48 @@ function fmtDateTime(iso) {
     + `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-// openLogEntry показывает подробности записи: полный вопрос и все метрики запроса.
-// Данные берём из уже загруженной страницы журнала, сервер не дёргаем.
+function logEntry(id) {
+  return (state.logEntries || []).find((x) => x.id === id) ||
+    (state.overviewErrors || []).find((x) => x.id === id);
+}
+
+// Данные окна уже загружены журналом или обзором.
 function openLogEntry(id) {
-  // Строка и кнопка «глаз» ведут в одно окно: второй вызов из всплытия клика игнорируем.
-  if (document.getElementById('log-modal')) return;
-  const e = (state.logEntries || []).find((x) => x.id === id);
-  if (!e) return;
+  const e = logEntry(id);
+  if (!e || document.getElementById('log-detail')) return;
+  state.logSelected = id;
+  document.querySelectorAll('[data-log-id]').forEach((row) => {
+    row.classList.toggle('log-selected', Number(row.dataset.logId) === id);
+  });
   const token = (state.logTokens || []).find((t) => t.id === e.token_id) || {};
   const key = (state.logKeys || []).find((k) => k.id === e.key_id) || {};
   const fact = (name, val) => `<div><span class="log-fact-k">${name}</span><span class="log-fact-v">${val}</span></div>`;
   const tokenLabel = esc(token.name || '#' + e.token_id)
     + (token.prefix ? ` <span class="muted">${esc(token.prefix)}</span>` : '');
-  const proto = esc(e.protocol || '—') + (e.stream ? ' · SSE' : '');
+  const proto = esc(LOG_PROTOCOLS[e.protocol] || e.protocol || '—') + (e.stream ? ' · SSE' : '');
   const truncated = (e.prompt || '').length >= 2000;
 
   const wrap = document.createElement('div');
-  wrap.className = 'modal-backdrop';
-  wrap.id = 'log-modal';
-  wrap.innerHTML = `
-    <div class="modal log-detail">
-      <div class="row dialog-heading">
-        <h2>Запрос #${e.id}</h2>
-        <span class="badge ${e.status >= 400 ? 'crit' : 'ok'}">${e.status}${e.error_type ? ' ' + esc(e.error_type) : ''}</span>
-        ${iconBtn('clear', 'Закрыть запись', 'closeLogEntry()')}
-      </div>
+  wrap.className = 'modal-backdrop log-detail';
+  wrap.id = 'log-detail';
+  wrap.innerHTML = consoleDialog('Запрос #' + e.id, `
+      <div class="row"><span class="badge ${e.status >= 400 ? 'crit' : 'ok'}">HTTP ${e.status}</span></div>
+      ${e.status >= 400 ? `<p class="console-error"><strong>${esc(logErrorLabel(e))}</strong>
+        ${e.error_type ? `<code>${esc(e.error_type)}</code>` : ''}</p>` : ''}
       <div class="log-facts">
-        ${fact('Время', esc(fmtDateTime(e.ts)))}
         ${fact('Токен', tokenLabel)}
         ${fact('Ключ', esc(key.name || '#' + e.key_id))}
         ${fact('Протокол', proto)}
         ${fact('Модель', esc(e.model || '—'))}
-        ${fact('Токены запроса', fmtNum(e.prompt_tokens))}
-        ${fact('Токены ответа', fmtNum(e.completion_tokens))}
+        ${fact('Входные токены', fmtNum(e.prompt_tokens))}
+        ${fact('Выходные токены', fmtNum(e.completion_tokens))}
         ${fact('Из кэша', fmtNum(e.cached_tokens))}
-        ${fact('Задержка', fmtNum(e.latency_ms) + ' мс')}
-        ${e.error_type ? fact('Ошибка', `<span style="color:var(--crit)">${esc(e.error_type)}</span>`) : ''}
+        ${fact('Задержка', fmtLogLatency(e.latency_ms))}
       </div>
+      ${token.id || key.id ? `<div class="row console-related">
+        ${token.id ? `<button class="console-link" onclick="filterJournalToken(${token.id})">Запросы токена</button>` : ''}
+        ${key.id ? `<button type="button" class="console-link" onclick="closeLogEntry(); openKey(${key.id})">Статистика ключа</button>` : ''}
+      </div>` : ''}
       <div class="row" style="align-items:center;margin:0 0 6px">
         <h3 style="margin:0">Запрос</h3>
         <span class="spacer"></span>
@@ -1444,33 +1723,44 @@ function openLogEntry(id) {
       </div>
       ${e.prompt
         ? `<pre class="log-full">${esc(e.prompt)}</pre>`
-        : '<p class="muted small" style="margin:0">Текст запроса не сохранён — запрос отклонён до разбора тела.</p>'}
+        : '<p class="muted small">Текст запроса не сохранён.</p>'}
       <p class="muted small" style="margin:8px 0 0">Последняя реплика пользователя${truncated
-        ? ', обрезана до 2000 символов' : ''}. Ответ модели в журнале не хранится.</p>
-    </div>`;
-  const onKey = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); closeLogEntry(); } };
-  wrap._onKey = onKey;
-  wrap.addEventListener('click', (ev) => { if (ev.target === wrap) closeLogEntry(); });
-  document.addEventListener('keydown', onKey);
-  document.body.appendChild(wrap);
+        ? ', обрезана до 2000 символов' : ''}. Ответ модели в журнале не хранится.</p>`,
+    '',
+    { subtitle: fmtDateTime(e.ts) });
+  mountDialog(wrap, closeLogEntry);
+  wrap.returnFocus = document.querySelector('[data-log-id].log-selected button') ||
+    document.querySelector('.nav button[data-view="logs"]');
 }
 
 function closeLogEntry() {
-  const el = document.getElementById('log-modal');
-  if (!el) return;
-  if (el._onKey) document.removeEventListener('keydown', el._onKey);
-  el.remove();
+  const wrap = document.getElementById('log-detail');
+  if (!wrap) return;
+  const row = document.querySelector('[data-log-id].log-selected');
+  row?.classList.remove('log-selected');
+  state.logSelected = null;
+  removeDialog(wrap);
+}
+
+function filterJournalToken(id) {
+  closeLogEntry();
+  state.logFilter = { tokenId: String(id), protocol: '', statusGroup: '', from: '', to: '' };
+  state.logOffset = 0;
+  state.logSelected = null;
+  go('logs');
 }
 
 function copyLogPrompt(id) {
-  const e = (state.logEntries || []).find((x) => x.id === id);
+  const e = logEntry(id);
   if (e && e.prompt) copy(e.prompt);
 }
 
 /* ---------- слушатели ---------- */
 
-async function renderListeners(main) {
-  state.listeners = await api('/api/listeners');
+async function renderListeners(main, revision) {
+  const listeners = await api('/api/listeners');
+  if (revision !== state.viewRevision) return;
+  state.listeners = listeners;
   paintListeners(main);
 }
 
@@ -1494,20 +1784,21 @@ function paintListeners(main) {
   main.innerHTML = `
     <header class="row page-heading">
       <h1>Слушатели ${infoBtn('Можно слушать несколько портов одновременно. Для доступа из локальной сети укажите 0.0.0.0:порт. Админку держите на 127.0.0.1, если не нужен удалённый доступ.', 'Про слушателей')}</h1>
-      <div class="row">
-        ${iconBtn('plus', 'Добавить слушатель', 'addListenerRow()')}
-        ${iconBtn('save', 'Сохранить настройки слушателей', 'saveListeners()', 'primary')}
+      <div class="row page-actions">
+        <button type="button" class="btn ghost" onclick="addListenerRow()">Добавить слушатель</button>
+        <button type="button" class="btn primary" onclick="saveListeners()">Сохранить</button>
       </div>
     </header>
-    <div class="card">
-      <table>
-        <thead><tr><th></th><th>Адрес</th><th>Тип</th><th></th></tr></thead>
+    <section class="card console-panel">
+      <div class="row card-head"><span class="muted small">Включено: ${fmtNum(state.listeners.filter((l) => !l.disabled).length)} из ${fmtNum(state.listeners.length)}</span></div>
+      <table class="console-listener-table">
+        <thead><tr><th>Включён</th><th>Адрес</th><th>Тип</th><th>Действия</th></tr></thead>
         <tbody id="listeners-body">
           ${state.listeners.map((l, i) => listenerRow(l, i, dup)).join('') || '<tr><td colspan="4" class="muted">Слушателей нет — добавьте хотя бы один.</td></tr>'}
         </tbody>
       </table>
       ${dup.size ? `<p class="field-error">Адрес ${esc([...dup][0])} занят двумя включёнными слушателями — выключите один или измените порт.</p>` : ''}
-    </div>`;
+    </section>`;
 }
 
 function listenerRow(l, i, dup) {
@@ -1525,11 +1816,11 @@ function listenerRow(l, i, dup) {
   return `<tr>
     <td>
       <label class="switch" title="${l.disabled ? 'Включить слушатель' : 'Выключить слушатель'}">
-        <input type="checkbox" ${l.disabled ? '' : 'checked'} onchange="setListenerEnabled(${i}, this.checked)">
+        <input type="checkbox" aria-label="Включён слушатель ${esc(addr)}" ${l.disabled ? '' : 'checked'} onchange="setListenerEnabled(${i}, this.checked)">
         <span class="track"><span class="knob"></span></span>
       </label>
     </td>
-    <td><input value="${esc(l.addr)}" data-addr="${i}" class="${clash ? 'invalid' : ''}" style="width:100%"${clash ? ' title="Этот адрес уже занят другим включённым слушателем"' : ''}></td>
+    <td><input value="${esc(l.addr)}" aria-label="Адрес слушателя ${i + 1}" data-addr="${i}" class="mono ${clash ? 'invalid' : ''}"${clash ? ' title="Этот адрес уже занят другим включённым слушателем"' : ''}></td>
     <td>${ddHTML('lkind-' + i, kinds, l.kind, '', 'data-kind="' + i + '"')}${tls}</td>
     <td class="actions">${iconBtn('lock', tlsTitle, 'listenerTLS(' + i + ')', tls ? 'ok' : '')}${iconBtn('trash', 'Удалить слушатель', 'removeListenerRow(' + i + ')', 'danger')}</td>
   </tr>`;
@@ -1544,33 +1835,27 @@ function listenerTLS(i) {
   const wrap = document.createElement('div');
   wrap.className = 'modal-backdrop';
   wrap.id = 'listener-tls-modal';
-  wrap.innerHTML = `
-    <div class="modal" style="max-width:560px">
-      <h2 style="margin-top:0">Сертификат для ${esc(l.addr || 'слушателя')}</h2>
-      <p class="muted" style="margin:0 0 14px">Пути к файлам на машине, где запущен сервис. Оба поля пустые — слушатель работает по HTTP. Заполнены оба — по HTTPS (TLS 1.2+).</p>
-      <label>Сертификат (PEM, цепочка)</label>
-      <input id="ltls-cert" value="${esc(l.cert_file || '')}" placeholder="C:\\certs\\server.crt" style="width:100%">
-      <label>Ключ (PEM, без пароля)</label>
-      <input id="ltls-key" value="${esc(l.key_file || '')}" placeholder="C:\\certs\\server.key" style="width:100%">
-      <p class="field-error" id="ltls-err" hidden></p>
-      <div class="row" style="justify-content:flex-end;margin-top:16px">
-        ${iconBtn('clear', 'Отмена', { 'data-act': 'cancel' })}
-        ${iconBtn('unlock', 'Снять HTTPS', { 'data-act': 'clear' })}
-        ${iconBtn('save', 'Сохранить настройки HTTPS', { 'data-act': 'ok' }, 'primary')}
+  wrap.innerHTML = consoleDialog('Настройка HTTPS', `
+      <p class="muted small">Укажите пути к обоим файлам PEM на сервере. Пустые поля оставляют HTTP.</p>
+      <div class="dialog-form-grid">
+        <label>Сертификат и цепочка<input id="ltls-cert" value="${esc(l.cert_file || '')}" placeholder="C:\\certs\\server.crt"></label>
+        <label>Ключ без пароля<input id="ltls-key" value="${esc(l.key_file || '')}" placeholder="C:\\certs\\server.key"></label>
       </div>
-    </div>`;
-  const close = () => wrap.remove();
+      <p class="field-error" id="ltls-err" role="alert" hidden></p>`,
+    `<button type="button" class="btn ghost" data-act="clear">Снять HTTPS</button>
+     <button type="button" class="btn ghost" data-dialog-close>Отмена</button>
+     <button type="button" class="btn primary" data-act="ok">Применить</button>`,
+    { subtitle: l.addr || '' });
+  const close = () => removeDialog(wrap);
   wrap.addEventListener('click', (e) => {
-    if (e.target === wrap) return close();
     const act = e.target.closest('[data-act]');
     if (!act) return;
-    if (act.dataset.act === 'cancel') return close();
     if (act.dataset.act === 'clear') {
       delete l.cert_file;
       delete l.key_file;
       close();
       paintListeners(document.getElementById('main'));
-      return toast('HTTPS снят — нажмите «Применить», чтобы сохранить');
+      return toast('HTTPS снят — нажмите «Сохранить»');
     }
     const cert = wrap.querySelector('#ltls-cert').value.trim();
     const key = wrap.querySelector('#ltls-key').value.trim();
@@ -1584,11 +1869,9 @@ function listenerTLS(i) {
     else { delete l.cert_file; delete l.key_file; }
     close();
     paintListeners(document.getElementById('main'));
-    toast(cert ? 'HTTPS настроен — нажмите «Применить»' : 'HTTPS снят — нажмите «Применить»');
+    toast(cert ? 'HTTPS настроен — нажмите «Сохранить»' : 'HTTPS снят — нажмите «Сохранить»');
   });
-  document.body.appendChild(wrap);
-  const first = wrap.querySelector('#ltls-cert');
-  if (first) first.focus();
+  mountDialog(wrap, close, '#ltls-cert');
 }
 
 // syncListenerInputs переносит правки из полей ввода в state,
@@ -1672,48 +1955,43 @@ async function saveListeners() {
 
 /* ---------- настройки ---------- */
 
-async function renderSettings(main) {
+async function renderSettings(main, revision) {
   const s = await api('/api/settings');
+  if (state.view !== 'settings' || revision !== state.viewRevision) return;
   state.settings = s;
   main.innerHTML = `
     <header class="row page-heading">
       <h1>Настройки</h1>
-      ${iconBtn('save', 'Сохранить настройки', 'saveSettings()', 'primary')}
+      <div class="row page-actions">
+        <span id="settings-dirty" class="muted small" role="status"></span>
+        <button type="button" class="btn primary" onclick="saveSettings()">Сохранить</button>
+      </div>
     </header>
 
-    <div class="grid settings-tiles">
-      <section class="card settings-section card-compact">
-        <div class="card-head">
-          <h2>Подключение ${infoBtn('Имя модели, которое видят IDE в сниппетах и в <code>/v1/models</code>. В API Напарника не уходит — можно задать любое: латиница, цифры, <code>- _ . : /</code>.', 'Про ID модели')}</h2>
-          <label class="inline-label settings-model-id">ID модели
-            <input id="s_model" value="${esc(s.model_id || 'naparnik')}" placeholder="naparnik">
-          </label>
-        </div>
-      </section>
-
-      <section class="card settings-section card-compact">
-        <div class="card-head">
-          <h2>Перенос настроек ${infoBtn(
-            'Чтобы перенести настройки на другую машину, выгрузите файл здесь и загрузите его в новом экземпляре с тем же паролем.<br><br>' +
-            'Файл содержит ключи Напарника, значения токенов, слушателей и настройки. Файл шифруется паролем. При загрузке текущие ключи и токены заменяются целиком. Перенесённые токены сохраняют свои значения.',
-            'Про перенос настроек',
-          )}</h2>
-          <div class="row">
-            ${iconBtn('download', 'Выгрузить настройки в файл', 'transferExportDialog()')}
-            ${iconBtn('upload', 'Загрузить настройки из файла', 'transferImportDialog()')}
-          </div>
-        </div>
-      </section>
-    </div>
-
-    <section class="card settings-section">
+    <div class="console-settings">
+    <section class="card console-panel console-settings-tile row">
+      <h2>Подключение ${infoBtn('ID модели показывается в инструкциях для IDE и в <code>/v1/models</code>. Допустимы латиница, цифры и <code>- _ . : /</code>.', 'Про ID модели')}</h2>
+      <span class="spacer"></span>
+      <label class="console-model-field inline-label">ID модели
+        <input id="s_model" value="${esc(s.model_id || 'naparnik')}" placeholder="naparnik">
+      </label>
+    </section>
+    <section class="card console-panel console-settings-tile row">
+      <h2>Перенос настроек ${infoBtn('Ключи, токены и настройки сохраняются в зашифрованном файле. Выгрузите файл и загрузите его на новом экземпляре с тем же паролем. При загрузке текущие ключи и токены заменяются содержимым файла.', 'Про перенос настроек')}</h2>
+      <span class="spacer"></span>
+      <div class="row">
+        ${iconBtn('download', 'Выгрузить настройки', 'transferExportDialog()')}
+        ${iconBtn('upload', 'Загрузить настройки', 'transferImportDialog()')}
+      </div>
+    </section>
+    <section class="card console-panel console-settings-wide">
       <h2>Ответы и сессии ${infoBtn('Как шлюз отдаёт текст клиенту и держит диалог с Напарником. Длительности вводятся числом с единицей: 30s, 5m, 2h. Таймаут запроса применяется после перезапуска сервиса.', 'Про ответы и сессии')}</h2>
-      <div class="grid cols2">
+      <div class="console-settings-fields">
         <label>Режим потока по умолчанию
           ${ddHTML('s_stream', [
             { value: 'final', label: 'final — отдавать финальный текст' },
             { value: 'deltas', label: 'deltas — по мере готовности' },
-          ], s.stream_mode)}
+          ], s.stream_mode, '', 'data-onchange="updateSettingsDirty"')}
         </label>
         <label>Порог авто-компактизации
           <input id="s_compact" type="number" step="0.05" min="0.1" max="1" value="${s.auto_compact_at}">
@@ -1729,9 +2007,9 @@ async function renderSettings(main) {
       </div>
     </section>
 
-    <section class="card settings-section">
+    <section class="card console-panel">
       <h2>Мониторинг и алерты ${infoBtn('Опрос бюджетов ключей и уведомления о расходе лимита. Период вводится числом с единицей: 30s, 5m, 1h (минимум 30s). Применяется после перезапуска сервиса.', 'Про мониторинг')}</h2>
-      <div class="grid cols2">
+      <div class="console-settings-fields">
         <label>Период опроса бюджета
           <input id="s_poll" value="${esc(s.budget_poll_interval)}" placeholder="например, 5m"
             title="Число с единицей: 30s, 5m, 1h" oninput="this.classList.remove('invalid')">
@@ -1746,7 +2024,37 @@ async function renderSettings(main) {
           <input id="s_hook" value="${esc(s.alert_webhook || '')}" placeholder="https://...">
         </label>
       </div>
-    </section>`;
+    </section>
+    <section class="card console-panel">
+      <h2>Хранение журнала ${infoBtn('Введите 0, чтобы очистить весь журнал. Удаление требует подтверждения.', 'Про хранение журнала')}</h2>
+      <div class="row log-tools">
+        <label class="inline-label">Записи старше <input id="log-days" type="number" min="0" max="3650" step="1" value="30"> дней</label>
+        ${iconBtn('trash', 'Удалить записи', 'purgeLogs()', 'danger')}
+      </div>
+    </section>
+    </div>`;
+  state.settingsInitial = JSON.stringify(readSettingsForm());
+  main.querySelectorAll('[id^="s_"]').forEach((field) => field.addEventListener('input', updateSettingsDirty));
+}
+
+function readSettingsForm() {
+  return {
+    model_id: document.getElementById('s_model').value.trim(),
+    stream_mode: ddValue('s_stream'),
+    auto_compact_at: Number(document.getElementById('s_compact').value),
+    session_ttl: document.getElementById('s_ttl').value.trim(),
+    request_timeout: document.getElementById('s_timeout').value.trim(),
+    budget_poll_interval: document.getElementById('s_poll').value.trim(),
+    warn_percent: Number(document.getElementById('s_warn').value),
+    crit_percent: Number(document.getElementById('s_crit').value),
+    alert_webhook: document.getElementById('s_hook').value.trim(),
+    upstream_base: state.settings.upstream_base,
+  };
+}
+
+function updateSettingsDirty() {
+  const label = document.getElementById('settings-dirty');
+  if (label) label.textContent = JSON.stringify(readSettingsForm()) !== state.settingsInitial ? 'Есть несохранённые изменения' : '';
 }
 
 async function saveSettings() {
@@ -1766,20 +2074,14 @@ async function saveSettings() {
     }
   }
 
-  const body = {
-    model_id: document.getElementById('s_model').value.trim(),
-    stream_mode: ddValue('s_stream'),
-    auto_compact_at: Number(document.getElementById('s_compact').value),
-    session_ttl: document.getElementById('s_ttl').value.trim(),
-    request_timeout: document.getElementById('s_timeout').value.trim(),
-    budget_poll_interval: document.getElementById('s_poll').value.trim(),
-    warn_percent: Number(document.getElementById('s_warn').value),
-    crit_percent: Number(document.getElementById('s_crit').value),
-    alert_webhook: document.getElementById('s_hook').value.trim(),
-    upstream_base: state.settings.upstream_base,
-  };
+  const body = readSettingsForm();
+  const initial = state.settingsInitial;
   try {
     await api('/api/settings', { method: 'PUT', body });
+    if (state.view === 'settings' && state.settingsInitial === initial) {
+      state.settingsInitial = JSON.stringify(body);
+      updateSettingsDirty();
+    }
     toast('Сохранено');
   } catch (e) { toast(e.message, true); }
 }
@@ -1808,26 +2110,19 @@ function downloadBase64(name, b64) {
 function transferExportDialog() {
   const wrap = document.createElement('div');
   wrap.className = 'modal-backdrop';
-  wrap.innerHTML = `
-    <div class="modal" style="max-width:520px">
-      <h2 style="margin-top:0">Выгрузить настройки</h2>
-      <p class="muted" style="margin:0 0 14px">В файл попадут ключи Напарника, значения токенов, слушатели и настройки. Он шифруется паролем — без него файл не открыть.</p>
-      <label>Пароль (не короче 8 символов)</label>
-      <input id="tr-pass" type="password" autocomplete="new-password" style="width:100%">
-      <label>Повторите пароль</label>
-      <input id="tr-pass2" type="password" autocomplete="new-password" style="width:100%">
-      <p class="field-error" id="tr-err" hidden></p>
-      <div class="row" style="justify-content:flex-end;margin-top:16px">
-        ${iconBtn('clear', 'Отмена', { 'data-act': 'cancel' })}
-        ${iconBtn('download', 'Выгрузить настройки', { 'data-act': 'ok' }, 'primary')}
+  wrap.innerHTML = consoleDialog('Выгрузить настройки', `
+      <p class="muted small">В зашифрованный файл попадут ключи, токены, слушатели и настройки.</p>
+      <div class="dialog-form-grid">
+        <label>Пароль (не короче 8 символов)<input id="tr-pass" type="password" autocomplete="new-password"></label>
+        <label>Повторите пароль<input id="tr-pass2" type="password" autocomplete="new-password"></label>
       </div>
-    </div>`;
-  const close = () => wrap.remove();
+      <p class="field-error" id="tr-err" role="alert" hidden></p>`,
+    `<button type="button" class="btn ghost" data-dialog-close>Отмена</button>
+     <button type="button" class="btn primary" data-act="ok">Выгрузить файл</button>`);
+  const close = () => removeDialog(wrap);
   wrap.addEventListener('click', async (e) => {
-    if (e.target === wrap) return close();
-    const act = e.target.closest('[data-act]');
+    const act = e.target.closest('[data-act="ok"]');
     if (!act) return;
-    if (act.dataset.act === 'cancel') return close();
     const pass = wrap.querySelector('#tr-pass').value;
     const pass2 = wrap.querySelector('#tr-pass2').value;
     const err = wrap.querySelector('#tr-err');
@@ -1853,8 +2148,7 @@ function transferExportDialog() {
       act.disabled = false;
     }
   });
-  document.body.appendChild(wrap);
-  wrap.querySelector('#tr-pass').focus();
+  mountDialog(wrap, close, '#tr-pass');
 }
 
 // transferImportDialog загружает файл переноса. Замена полная, поэтому
@@ -1862,26 +2156,17 @@ function transferExportDialog() {
 function transferImportDialog() {
   const wrap = document.createElement('div');
   wrap.className = 'modal-backdrop';
-  wrap.innerHTML = `
-    <div class="modal" style="max-width:560px">
-      <h2 style="margin-top:0">Загрузить настройки</h2>
-      <p class="muted" style="margin:0 0 14px">Текущие ключи и токены будут <b>заменены</b> содержимым файла. Старые токены перестанут действовать, если их нет в файле.</p>
-      <label>Файл переноса</label>
-      <input id="tr-file" type="file" accept=".json,application/json" style="width:100%">
-      <label>Пароль файла</label>
-      <input id="tr-pass" type="password" autocomplete="current-password" style="width:100%">
-      <p class="field-error" id="tr-err" hidden></p>
-      <div class="row" style="justify-content:flex-end;margin-top:16px">
-        ${iconBtn('clear', 'Отмена', { 'data-act': 'cancel' })}
-        ${iconBtn('upload', 'Заменить настройки из файла', { 'data-act': 'ok' }, 'danger')}
-      </div>
-    </div>`;
-  const close = () => wrap.remove();
+  wrap.innerHTML = consoleDialog('Загрузить настройки', `
+      <p class="console-error small">Файл заменит текущие ключи и токены. Токены, которых в нём нет, перестанут действовать.</p>
+      <label>Файл переноса<input id="tr-file" type="file" accept=".json,application/json"></label>
+      <label>Пароль файла<input id="tr-pass" type="password" autocomplete="current-password"></label>
+      <p class="field-error" id="tr-err" role="alert" hidden></p>`,
+    `<button type="button" class="btn ghost" data-dialog-close>Отмена</button>
+     <button type="button" class="btn danger" data-act="ok">Заменить настройки</button>`);
+  const close = () => removeDialog(wrap);
   wrap.addEventListener('click', async (e) => {
-    if (e.target === wrap) return close();
-    const act = e.target.closest('[data-act]');
+    const act = e.target.closest('[data-act="ok"]');
     if (!act) return;
-    if (act.dataset.act === 'cancel') return close();
     const fileEl = wrap.querySelector('#tr-file');
     const pass = wrap.querySelector('#tr-pass').value;
     const err = wrap.querySelector('#tr-err');
@@ -1899,15 +2184,14 @@ function transferImportDialog() {
       const warn = r.skipped ? `, пропущено токенов: ${r.skipped}` : '';
       toast(`Перенесено: ключей ${r.keys}, токенов ${r.tokens}${warn}`);
       if (r.warning) toast(r.warning, true);
-      go('settings');
+      if (state.view === 'settings') go('settings');
     } catch (e2) {
       err.textContent = e2.message;
       err.hidden = false;
       act.disabled = false;
     }
   });
-  document.body.appendChild(wrap);
-  wrap.querySelector('#tr-file').focus();
+  mountDialog(wrap, close, '#tr-file');
 }
 
 // fileToBase64 читает файл и отдаёт только base64 без префикса data:.
@@ -2188,7 +2472,7 @@ async function connectChanged() {
   if (aEl) state.connectSel.addr = aEl.dataset.value;
   await revealConnectToken(state.connectSel.tokenId);
   const main = document.getElementById('main');
-  if (main) paintConnect(main);
+  if (main && state.view === 'connect') paintConnect(main);
 }
 
 // copyConnect копирует инструкцию выбранного клиента с токеном и адресом.
@@ -2197,10 +2481,11 @@ function copyConnect() {
   if (cl) copy(cl.text(connectCtx()));
 }
 
-async function renderConnect(main) {
+async function renderConnect(main, revision) {
   const [connect, tokens, listeners] = await Promise.all([
     api('/api/connect'), api('/api/tokens'), api('/api/listeners'),
   ]);
+  if (revision !== state.viewRevision) return;
   state.connect = connect;
   state.connectData = { tokens, listeners };
 
@@ -2211,6 +2496,7 @@ async function renderConnect(main) {
     sel.tokenId = list.length ? String(list[0].id) : null;
   }
   await revealConnectToken(sel.tokenId);
+  if (revision !== state.viewRevision) return;
   const addrs = connectAddrs();
   if (!addrs.some((a) => a.value === sel.addr)) sel.addr = addrs.length ? addrs[0].value : null;
   paintConnect(main);
@@ -2221,7 +2507,6 @@ function paintConnect(main) {
   const cl = CONNECT_CLIENTS.find((x) => x.id === sel.client) || CONNECT_CLIENTS[0];
   const tokens = connectTokens();
   const addrs = connectAddrs();
-  const done = CONNECT_CLIENTS.filter((x) => x.verified).length;
 
   const tokenOpts = tokens.length
     ? tokens.map((t) => ({
@@ -2244,27 +2529,29 @@ function paintConnect(main) {
   }
 
   main.innerHTML = `
-    <h1>Подключение ${infoBtn('Выберите IDE, токен и адрес шлюза — инструкция соберётся сама. Значок «Проверено» ставится после реального подключения клиента.', 'Про подключение')}</h1>
-    <p class="muted small">Проверено: ${done} из ${CONNECT_CLIENTS.length}. Остальные инструкции рабочие, но в этих клиентах ещё не подтверждены.</p>
-    <div class="tiles">
-      ${CONNECT_CLIENTS.map((x) => `<button type="button" class="tile${x.id === cl.id ? ' active' : ''}" onclick="pickConnectClient('${x.id}')">
-        <span class="tile-head"><span class="tile-name">${esc(x.name)}</span>${connectBadge(x.verified)}</span>
-        <span class="tile-note">${esc(x.note)}</span>
+    <header class="row page-heading"><h1>Подключение</h1></header>
+    <div class="console-connect">
+    <nav class="card console-panel console-clients" aria-label="Клиенты">
+      ${CONNECT_CLIENTS.map((x) => `<button type="button" class="console-client" aria-pressed="${x.id === cl.id}" onclick="pickConnectClient('${x.id}')">
+        <span>${esc(x.name)}</span>
+        ${x.id === cl.id ? '<span aria-hidden="true">›</span>' : ''}
       </button>`).join('')}
-    </div>
-    <section class="card settings-section">
+    </nav>
+    <section class="card console-panel settings-section">
       <div class="card-head">
         <h2>${esc(cl.name)} ${connectBadge(cl.verified)}</h2>
         <span class="spacer"></span>
-        ${iconBtn('copy', 'Копировать инструкцию', 'copyConnect()')}
+        <button type="button" class="btn ghost" onclick="copyConnect()">Копировать инструкцию</button>
       </div>
+      <p class="muted small">${esc(cl.note)}</p>
       <div class="grid cols2">
         <label>Токен${ddHTML('cc_token', tokenOpts, sel.tokenId == null ? '' : String(sel.tokenId), '', 'data-onchange="connectChanged"')}</label>
         <label>Подключение${ddHTML('cc_addr', addrOpts, sel.addr || '', '', 'data-onchange="connectChanged"')}</label>
       </div>
       ${warnings.join('')}
-      <pre>${esc(cl.text(connectCtx()))}</pre>
-    </section>`;
+      <pre class="console-snippet">${esc(cl.text(connectCtx()))}</pre>
+    </section>
+    </div>`;
 }
 
 /* ---------- старт ---------- */
@@ -2273,7 +2560,7 @@ boot();
 setInterval(() => {
   if (state.authenticated && state.view === 'overview') {
     const main = document.getElementById('main');
-    if (main && !document.querySelector('.modal-backdrop')) {
+    if (main && !main.contains(document.activeElement) && !document.querySelector('.modal-backdrop')) {
       renderOverview(main).catch(() => {});
     }
   }
