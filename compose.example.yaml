@@ -1,0 +1,32 @@
+services:
+  naparnik-admin:
+    image: naparnik-admin:${NAPARNIK_VERSION:-1.7.0}
+    pull_policy: never
+    build:
+      context: .
+      args:
+        VERSION: ${NAPARNIK_VERSION:-1.7.0}
+    hostname: ${NAPARNIK_CONNECT_HOST:-localhost}
+    environment:
+      - NAPARNIK_ADMIN_UPSTREAM
+    restart: unless-stopped
+    stop_grace_period: 20s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:47850:47850"
+      - "${NAPARNIK_GATEWAY_BIND:-127.0.0.1}:47851:47851"
+    volumes:
+      - naparnik-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:47851/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  naparnik-data:
