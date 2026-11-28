@@ -1087,7 +1087,7 @@ async function renderTokens(main, revision) {
             <td data-label="Поток">${streamIcon(t.stream_mode)}</td>
             <td class="small muted" data-label="Последний запрос">${fmtTime(t.last_used_at)}</td>
             <td class="actions">
-              ${t.secret_available ? iconBtn('copy', 'Скопировать токен — можно передать сотруднику', `copyToken(${t.id})`) : ''}
+              ${t.secret_available ? iconBtn('copy', 'Скопировать токен', `copyToken(${t.id})`) : ''}
               ${iconBtn('edit', 'Изменить токен: название, ключ, провайдер, поток', `openTokenEdit(${t.id})`)}
               ${iconBtn(t.enabled ? 'powerOff' : 'powerOn', t.enabled ? 'Выключить' : 'Включить', `toggleToken(${t.id}, ${!t.enabled})`)}
               ${iconBtn('revoke', 'Отозвать — IDE перестанет подключаться', `revokeToken(${t.id})`, 'danger')}
