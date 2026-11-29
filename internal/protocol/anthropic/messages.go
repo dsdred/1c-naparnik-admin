@@ -83,13 +83,14 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	input := gateway.Input{
-		Trace:     &store.RequestTrace{},
-		Token:     principal.Token,
-		Key:       principal.Key,
-		Protocol:  "anthropic",
-		SessionID: sessionID(r),
-		Turns:     turns,
-		Tools:     tools,
+		Trace:           &store.RequestTrace{},
+		Token:           principal.Token,
+		ServerToolRules: principal.ServerToolRules,
+		Key:             principal.Key,
+		Protocol:        "anthropic",
+		SessionID:       sessionID(r),
+		Turns:           turns,
+		Tools:           tools,
 	}
 
 	if !req.Stream {

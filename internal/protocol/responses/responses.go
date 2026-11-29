@@ -79,7 +79,8 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 	input := gateway.Input{
 		Trace: &store.RequestTrace{},
 		Token: principal.Token, Key: principal.Key, Protocol: "responses",
-		SessionID: sessionID(r), Turns: turns, Tools: tools,
+		ServerToolRules: principal.ServerToolRules,
+		SessionID:       sessionID(r), Turns: turns, Tools: tools,
 	}
 
 	respID, created := "resp_"+randomID(), time.Now().Unix()

@@ -90,13 +90,14 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	streamMode := h.streamMode(principal)
 	input := gateway.Input{
-		Trace:     &store.RequestTrace{},
-		Token:     principal.Token,
-		Key:       principal.Key,
-		Protocol:  "openai",
-		SessionID: sessionID(r),
-		Turns:     turns,
-		Tools:     tools,
+		Trace:           &store.RequestTrace{},
+		Token:           principal.Token,
+		ServerToolRules: principal.ServerToolRules,
+		Key:             principal.Key,
+		Protocol:        "openai",
+		SessionID:       sessionID(r),
+		Turns:           turns,
+		Tools:           tools,
 	}
 	if source := strings.TrimSpace(r.Header.Get("X-ZCode-Query-Source")); source != "" && source != "main_turn" {
 		input.SessionScope = "zcode:" + source

@@ -57,6 +57,7 @@ func (r *Runtime) Update(apply func(*Config) error) error {
 func copyConfig(cfg *Config) *Config {
 	next := *cfg
 	next.Listeners = slices.Clone(cfg.Listeners)
+	next.ServerToolRules = maps.Clone(cfg.ServerToolRules)
 	next.AlertRules = maps.Clone(cfg.AlertRules)
 	for channel, events := range next.AlertRules {
 		next.AlertRules[channel] = slices.Clone(events)

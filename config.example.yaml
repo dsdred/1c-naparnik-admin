@@ -6,6 +6,19 @@ upstream_base: https://code.1c.ai/public/v1
 # В API Напарника не уходит — можно задать любое удобное имя.
 model_id: naparnik
 
+# Языки отправляются в API Напарника при создании нового диалога.
+conversation_defaults:
+  ui_language: ru
+  programming_language: 1c
+  script_language: ru
+
+# Явные разрешения и запреты для серверных инструментов 1С.
+# Ключи могут переопределить их в админке. Остальные инструменты разрешены.
+# server_tool_rules:
+#   mcp__web__fetch: false
+# Счётчики вызовов по дням можно включить в разделе «Мониторинг → Инструменты».
+# collect_server_tool_stats: true
+
 listeners:
   # Шлюз для IDE. Для доступа из локальной сети замените на 0.0.0.0:47831.
   - addr: 127.0.0.1:47831

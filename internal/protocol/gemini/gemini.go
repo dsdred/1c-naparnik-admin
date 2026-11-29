@@ -106,7 +106,8 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	input := gateway.Input{
 		Trace: &store.RequestTrace{},
 		Token: principal.Token, Key: principal.Key, Protocol: "gemini",
-		SessionID: session, Turns: turns, Tools: tools,
+		ServerToolRules: principal.ServerToolRules,
+		SessionID:       session, Turns: turns, Tools: tools,
 	}
 
 	if !stream {

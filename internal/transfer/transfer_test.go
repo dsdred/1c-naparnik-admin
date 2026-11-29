@@ -112,6 +112,9 @@ func TestExportImportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := src.UpdateKey(ctx, keyID, store.KeyUpdate{Name: "Рабочий", ServerToolRules: config.ServerToolRules{"example": true}}); err != nil {
+		t.Fatal(err)
+	}
 	plain := "nr_source_token_value"
 	if _, err := src.CreateToken(ctx, store.Token{
 		KeyID: keyID, Name: "Cline", Prefix: plain[:11],
@@ -127,6 +130,8 @@ func TestExportImportRoundTrip(t *testing.T) {
 	}
 	cfg.StreamMode = "deltas"
 	cfg.ModelID = "naparnik-test"
+	cfg.Conversation = config.ConversationDefaults{UI: "en", Programming: "java", Comments: "ru"}
+	cfg.ServerToolRules = config.ServerToolRules{"example": false}
 	cfg.AlertTelegramToken = "123456:fixture"
 	cfg.AlertTelegramChat = "@fixture_group"
 	cfg.AlertMattermostURL = "https://mattermost.example/hooks/fixture"
@@ -151,6 +156,9 @@ func TestExportImportRoundTrip(t *testing.T) {
 	targetConfig := config.Default()
 	if err := bundle.Settings.Apply(targetConfig); err != nil {
 		t.Fatal(err)
+	}
+	if allowed, configured := targetConfig.ServerToolRules["example"]; targetConfig.Conversation != cfg.Conversation || !configured || allowed {
+		t.Fatal("conversation settings did not survive encrypted transfer")
 	}
 	if targetConfig.AlertTelegramToken != cfg.AlertTelegramToken || targetConfig.AlertTelegramChat != cfg.AlertTelegramChat ||
 		targetConfig.AlertMattermostURL != cfg.AlertMattermostURL ||
@@ -181,6 +189,9 @@ func TestExportImportRoundTrip(t *testing.T) {
 	}
 	if len(keys) != 1 || keys[0].Name != "Рабочий" {
 		t.Fatalf("ключи после импорта: %+v", keys)
+	}
+	if !keys[0].ServerToolRules["example"] {
+		t.Fatal("key tool override did not survive encrypted transfer")
 	}
 
 	// Секрет ключа расшифровывается новым мастер-ключом.

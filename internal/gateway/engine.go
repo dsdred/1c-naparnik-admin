@@ -109,10 +109,11 @@ type Input struct {
 	Protocol  string
 	SessionID string
 	// SessionScope separates auxiliary requests from the main client session.
-	SessionScope string
-	Turns        []Turn
-	Tools        []Tool
-	Trace        *store.RequestTrace
+	SessionScope    string
+	ServerToolRules config.ServerToolRules
+	Turns           []Turn
+	Tools           []Tool
+	Trace           *store.RequestTrace
 
 	// OnText вызывается на каждое подтверждённое сообщение ассистента: финальный
 	// пакет, а не черновик. Черновики Напарник вправе отфильтровать или переписать.
@@ -323,6 +324,9 @@ func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error
 // диалог, даже если привязка есть.
 func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string, sticky, forceNew bool, started time.Time) (*Reply, error) {
 	cfg := e.cfg.Snapshot()
+	if in.Trace != nil && cfg.CollectServerToolStats && in.Trace.ServerToolStats == nil {
+		in.Trace.ServerToolStats = make(map[string]map[string]store.ServerToolCounts)
+	}
 	binding, err := e.store.GetSession(ctx, in.Token.ID, in.Protocol, sessionKey)
 	expired := err == nil && cfg.SessionTTL.D() > 0 && timeSince(binding.UpdatedAt) > cfg.SessionTTL.D()
 	hasBinding := err == nil && !expired && binding.Conversation != ""
@@ -408,7 +412,8 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 			parent = &p
 		}
 	case newConversation:
-		conversation, err = e.client.CreateConversation(ctx, in.Key, "ru", "1c", "ru")
+		defaults := cfg.Conversation
+		conversation, err = e.client.CreateConversation(ctx, in.Key, defaults.UI, defaults.Programming, defaults.Comments)
 		if err != nil {
 			return nil, err
 		}
@@ -526,6 +531,11 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 		}
 	}
 	var replay []naparnik.Packet
+	toolTrace := serverToolTrace{trace: in.Trace, started: started}
+	var countedCalls map[string]struct{}
+	if in.Trace != nil && in.Trace.ServerToolStats != nil {
+		countedCalls = make(map[string]struct{})
+	}
 	if recovered != nil && len(recovered.tail) == 0 {
 		replay = recovered.packets
 		start()
@@ -544,7 +554,11 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 		var acks []string
 		partStart := len(reply.Parts)
 		handle := func(p naparnik.Packet) {
+			at := time.Now()
 			start()
+			if len(replay) == 0 {
+				toolTrace.packet(p, at, toolMap)
+			}
 			if p.Role == g.Role && p.Finished && p.UUID != "" && !slices.Contains(acks, p.UUID) {
 				acks = append(acks, p.UUID)
 			}
@@ -574,6 +588,9 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 				Text:      p.Content.Content,
 				Reasoning: p.Content.ReasoningContent,
 			}
+			if len(replay) == 0 && (part.Text != "" || part.Reasoning != "" || len(p.Content.ToolCalls) != 0) {
+				toolTrace.followup(g.Results, at)
+			}
 			for _, call := range p.Content.ToolCalls {
 				if call.ID == "" || call.Function.Name == "" {
 					continue
@@ -587,9 +604,27 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 				if in.OnServerTool != nil {
 					in.OnServerTool(call.Function.Name)
 				}
+				name := call.Function.Name
+				allowed, configured := in.ServerToolRules[name]
+				if !configured {
+					allowed, configured = cfg.ServerToolRules[name]
+				}
+				status := "accepted"
+				if configured && !allowed {
+					status = "rejected"
+				}
+				if in.Trace != nil && config.ValidServerToolName(name) {
+					toolTrace.decision(call.ID, name, status)
+					if countedCalls != nil && len(replay) == 0 {
+						if _, counted := countedCalls[call.ID]; !counted {
+							countedCalls[call.ID] = struct{}{}
+							in.Trace.CountServerTool(at, name, status == "accepted")
+						}
+					}
+				}
 				serverResults = append(serverResults, naparnik.ToolResult{
 					ToolCallID: call.ID,
-					Status:     "accepted",
+					Status:     status,
 					Content:    nil,
 				})
 			}
@@ -606,6 +641,7 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 			uuid = replay[len(replay)-1].UUID
 			replay = nil
 		} else {
+			toolTrace.sent(g.Results, time.Now())
 			uuid, sendErr = e.send(ctx, in.Key, conversation, parent, g, wireTools, false, func(packet naparnik.Packet) {
 				if in.Trace != nil && in.Trace.FirstPacketMS == nil {
 					ms := time.Since(started).Milliseconds()
@@ -645,16 +681,27 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 	}
 
 	// Уточняем контекст и при необходимости сжимаем.
+	var branchContext *store.BranchContext
 	if info, err := e.client.ContextTokens(ctx, in.Key, conversation, lastUUID); err == nil && info.MaxContextLength > 0 {
 		reply.Context = info
 		e.ctxWindow.Store(int64(info.MaxContextLength))
+		if lastUUID != "" && info.TokenCount >= 0 {
+			branchContext = &store.BranchContext{Branch: lastUUID, TokenCount: info.TokenCount,
+				MaxContextLength: info.MaxContextLength, MeasuredAt: time.Now()}
+		}
 		if cfg.AutoCompactAt > 0 && float64(info.TokenCount)/float64(info.MaxContextLength) >= cfg.AutoCompactAt {
 			if _, err := e.client.Compact(ctx, in.Key, conversation, ""); err == nil {
+				if branchContext != nil {
+					branchContext.BeforeCompact = true
+				}
 				if info2, err := e.client.ContextTokens(ctx, in.Key, conversation, ""); err == nil {
 					reply.Context = info2
 				}
 			}
 		}
+	}
+	if in.Trace != nil {
+		in.Trace.BranchContext = branchContext
 	}
 
 	if len(toolMap) > 0 {
@@ -667,6 +714,7 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 	binding.SessionID = sessionKey
 	binding.Conversation = conversation
 	binding.Parent = lastUUID
+	binding.BranchContext = branchContext
 	binding.Fingerprint = fingerprint
 	binding.PendingJSON = ""
 	log := e.Log

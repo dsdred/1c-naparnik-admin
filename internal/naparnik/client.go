@@ -164,6 +164,9 @@ type AssistantContent struct {
 	Content          string     `json:"content"`
 	ReasoningContent string     `json:"reasoning_content"`
 	ToolCalls        []ToolCall `json:"tool_calls"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	Name             string     `json:"name,omitempty"`
+	Status           string     `json:"status,omitempty"`
 }
 
 // Usage — расход токенов.

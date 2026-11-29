@@ -55,11 +55,12 @@ var aad = []byte("naparnik-admin-transfer/1")
 // Key — ключ Напарника в файле переноса. Секрет лежит открытым текстом внутри
 // зашифрованного контейнера: иначе на другой машине его не восстановить.
 type Key struct {
-	Name        string `json:"name"`
-	Secret      string `json:"secret"`
-	Hint        string `json:"hint,omitempty"`
-	TariffLabel string `json:"tariff_label,omitempty"`
-	Disabled    bool   `json:"disabled,omitempty"`
+	ServerToolRules config.ServerToolRules `json:"server_tool_rules,omitempty"`
+	Name            string                 `json:"name"`
+	Secret          string                 `json:"secret"`
+	Hint            string                 `json:"hint,omitempty"`
+	TariffLabel     string                 `json:"tariff_label,omitempty"`
+	Disabled        bool                   `json:"disabled,omitempty"`
 }
 
 // Token — токен доступа к шлюзу. SecretAvailable=false означает, что значение
@@ -79,22 +80,25 @@ type Token struct {
 
 // Settings — настройки сервиса в том виде, в каком их видит админка.
 type Settings struct {
-	ModelID            string              `json:"model_id"`
-	StreamMode         string              `json:"stream_mode"`
-	AutoCompactAt      float64             `json:"auto_compact_at"`
-	BudgetPollInterval string              `json:"budget_poll_interval"`
-	SessionTTL         string              `json:"session_ttl"`
-	RequestTimeout     string              `json:"request_timeout"`
-	WarnPercent        float64             `json:"warn_percent"`
-	CritPercent        float64             `json:"crit_percent"`
-	AlertWebhook       string              `json:"alert_webhook,omitempty"`
-	AlertTelegramToken string              `json:"alert_telegram_token,omitempty"`
-	AlertTelegramChat  string              `json:"alert_telegram_chat_id,omitempty"`
-	AlertMattermostURL string              `json:"alert_mattermost_webhook,omitempty"`
-	AlertYandexToken   string              `json:"alert_yandex_token,omitempty"`
-	AlertYandexChat    string              `json:"alert_yandex_chat_id,omitempty"`
-	AlertRules         map[string][]string `json:"alert_rules,omitempty"`
-	UpstreamBase       string              `json:"upstream_base"`
+	CollectServerToolStats *bool                        `json:"collect_server_tool_stats,omitempty"`
+	Conversation           *config.ConversationDefaults `json:"conversation_defaults,omitempty"`
+	ServerToolRules        config.ServerToolRules       `json:"server_tool_rules"`
+	ModelID                string                       `json:"model_id"`
+	StreamMode             string                       `json:"stream_mode"`
+	AutoCompactAt          float64                      `json:"auto_compact_at"`
+	BudgetPollInterval     string                       `json:"budget_poll_interval"`
+	SessionTTL             string                       `json:"session_ttl"`
+	RequestTimeout         string                       `json:"request_timeout"`
+	WarnPercent            float64                      `json:"warn_percent"`
+	CritPercent            float64                      `json:"crit_percent"`
+	AlertWebhook           string                       `json:"alert_webhook,omitempty"`
+	AlertTelegramToken     string                       `json:"alert_telegram_token,omitempty"`
+	AlertTelegramChat      string                       `json:"alert_telegram_chat_id,omitempty"`
+	AlertMattermostURL     string                       `json:"alert_mattermost_webhook,omitempty"`
+	AlertYandexToken       string                       `json:"alert_yandex_token,omitempty"`
+	AlertYandexChat        string                       `json:"alert_yandex_chat_id,omitempty"`
+	AlertRules             map[string][]string          `json:"alert_rules,omitempty"`
+	UpstreamBase           string                       `json:"upstream_base"`
 }
 
 // Bundle — содержимое файла переноса до шифрования.
@@ -139,29 +143,52 @@ type kdfParams struct {
 
 // SettingsFrom снимает настройки из конфигурации.
 func SettingsFrom(cfg *config.Config) Settings {
+	rules := cfg.ServerToolRules
+	if rules == nil {
+		rules = config.ServerToolRules{}
+	}
 	return Settings{
-		ModelID:            cfg.ModelName(),
-		StreamMode:         cfg.StreamMode,
-		AutoCompactAt:      cfg.AutoCompactAt,
-		BudgetPollInterval: cfg.BudgetPollInterval.D().String(),
-		SessionTTL:         cfg.SessionTTL.D().String(),
-		RequestTimeout:     cfg.RequestTimeout.D().String(),
-		WarnPercent:        cfg.WarnPercent,
-		CritPercent:        cfg.CritPercent,
-		AlertWebhook:       cfg.AlertWebhook,
-		AlertTelegramToken: cfg.AlertTelegramToken,
-		AlertTelegramChat:  cfg.AlertTelegramChat,
-		AlertMattermostURL: cfg.AlertMattermostURL,
-		AlertYandexToken:   cfg.AlertYandexToken,
-		AlertYandexChat:    cfg.AlertYandexChat,
-		AlertRules:         cfg.AlertRules,
-		UpstreamBase:       cfg.UpstreamBase,
+		CollectServerToolStats: &cfg.CollectServerToolStats,
+		Conversation:           &cfg.Conversation,
+		ServerToolRules:        rules,
+		ModelID:                cfg.ModelName(),
+		StreamMode:             cfg.StreamMode,
+		AutoCompactAt:          cfg.AutoCompactAt,
+		BudgetPollInterval:     cfg.BudgetPollInterval.D().String(),
+		SessionTTL:             cfg.SessionTTL.D().String(),
+		RequestTimeout:         cfg.RequestTimeout.D().String(),
+		WarnPercent:            cfg.WarnPercent,
+		CritPercent:            cfg.CritPercent,
+		AlertWebhook:           cfg.AlertWebhook,
+		AlertTelegramToken:     cfg.AlertTelegramToken,
+		AlertTelegramChat:      cfg.AlertTelegramChat,
+		AlertMattermostURL:     cfg.AlertMattermostURL,
+		AlertYandexToken:       cfg.AlertYandexToken,
+		AlertYandexChat:        cfg.AlertYandexChat,
+		AlertRules:             cfg.AlertRules,
+		UpstreamBase:           cfg.UpstreamBase,
 	}
 }
 
 // Apply переносит настройки в конфигурацию с проверкой значений: битый файл
 // не должен оставить сервис с неработающими таймаутами.
 func (s Settings) Apply(cfg *config.Config) error {
+	if s.CollectServerToolStats != nil {
+		cfg.CollectServerToolStats = *s.CollectServerToolStats
+	}
+	if s.Conversation != nil {
+		defaults, err := s.Conversation.Normalize()
+		if err != nil {
+			return err
+		}
+		cfg.Conversation = defaults
+	}
+	if s.ServerToolRules != nil {
+		if err := s.ServerToolRules.Validate(); err != nil {
+			return err
+		}
+		cfg.ServerToolRules = s.ServerToolRules
+	}
 	if s.ModelID != "" {
 		id, err := config.NormalizeModelID(s.ModelID)
 		if err != nil {
@@ -262,7 +289,8 @@ func Export(ctx context.Context, st *store.Store, cipher *secrets.Cipher, cfg *c
 		}
 		b.Keys = append(b.Keys, Key{
 			Name: k.Name, Secret: plain, Hint: k.KeyHint,
-			TariffLabel: k.TariffLabel, Disabled: k.Disabled,
+			ServerToolRules: k.ServerToolRules,
+			TariffLabel:     k.TariffLabel, Disabled: k.Disabled,
 		})
 		keyName[k.ID] = k.Name
 	}
@@ -317,9 +345,13 @@ func ImportWithConfig(ctx context.Context, st *store.Store, cipher *secrets.Ciph
 		if hint == "" {
 			hint = secrets.KeyHint(k.Secret)
 		}
+		if err := k.ServerToolRules.Validate(); err != nil {
+			return Result{}, fmt.Errorf("ключ %q: %w", k.Name, err)
+		}
 		keys = append(keys, store.TransferKey{
 			Name: k.Name, Hint: hint, Enc: enc,
-			TariffLabel: k.TariffLabel, Disabled: k.Disabled,
+			ServerToolRules: k.ServerToolRules,
+			TariffLabel:     k.TariffLabel, Disabled: k.Disabled,
 		})
 	}
 

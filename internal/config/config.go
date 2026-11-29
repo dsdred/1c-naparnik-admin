@@ -58,24 +58,27 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // Config — полная конфигурация сервиса.
 type Config struct {
-	DataDir            string              `yaml:"data_dir" json:"data_dir"`
-	UpstreamBase       string              `yaml:"upstream_base" json:"upstream_base"`
-	ModelID            string              `yaml:"model_id" json:"model_id"`
-	Listeners          []Listener          `yaml:"listeners" json:"listeners"`
-	StreamMode         string              `yaml:"stream_mode" json:"stream_mode"`
-	AutoCompactAt      float64             `yaml:"auto_compact_at" json:"auto_compact_at"`
-	BudgetPollInterval Duration            `yaml:"budget_poll_interval" json:"budget_poll_interval"`
-	SessionTTL         Duration            `yaml:"session_ttl" json:"session_ttl"`
-	RequestTimeout     Duration            `yaml:"request_timeout" json:"request_timeout"`
-	AlertWebhook       string              `yaml:"alert_webhook,omitempty" json:"alert_webhook,omitempty"`
-	AlertTelegramToken string              `yaml:"alert_telegram_token,omitempty" json:"-"`
-	AlertTelegramChat  string              `yaml:"alert_telegram_chat_id,omitempty" json:"alert_telegram_chat_id,omitempty"`
-	AlertMattermostURL string              `yaml:"alert_mattermost_webhook,omitempty" json:"-"`
-	AlertYandexToken   string              `yaml:"alert_yandex_token,omitempty" json:"-"`
-	AlertYandexChat    string              `yaml:"alert_yandex_chat_id,omitempty" json:"alert_yandex_chat_id,omitempty"`
-	AlertRules         map[string][]string `yaml:"alert_rules,omitempty" json:"alert_rules,omitempty"`
-	WarnPercent        float64             `yaml:"warn_percent" json:"warn_percent"`
-	CritPercent        float64             `yaml:"crit_percent" json:"crit_percent"`
+	DataDir                string               `yaml:"data_dir" json:"data_dir"`
+	UpstreamBase           string               `yaml:"upstream_base" json:"upstream_base"`
+	ModelID                string               `yaml:"model_id" json:"model_id"`
+	Listeners              []Listener           `yaml:"listeners" json:"listeners"`
+	StreamMode             string               `yaml:"stream_mode" json:"stream_mode"`
+	AutoCompactAt          float64              `yaml:"auto_compact_at" json:"auto_compact_at"`
+	BudgetPollInterval     Duration             `yaml:"budget_poll_interval" json:"budget_poll_interval"`
+	SessionTTL             Duration             `yaml:"session_ttl" json:"session_ttl"`
+	RequestTimeout         Duration             `yaml:"request_timeout" json:"request_timeout"`
+	AlertWebhook           string               `yaml:"alert_webhook,omitempty" json:"alert_webhook,omitempty"`
+	AlertTelegramToken     string               `yaml:"alert_telegram_token,omitempty" json:"-"`
+	AlertTelegramChat      string               `yaml:"alert_telegram_chat_id,omitempty" json:"alert_telegram_chat_id,omitempty"`
+	AlertMattermostURL     string               `yaml:"alert_mattermost_webhook,omitempty" json:"-"`
+	AlertYandexToken       string               `yaml:"alert_yandex_token,omitempty" json:"-"`
+	AlertYandexChat        string               `yaml:"alert_yandex_chat_id,omitempty" json:"alert_yandex_chat_id,omitempty"`
+	AlertRules             map[string][]string  `yaml:"alert_rules,omitempty" json:"alert_rules,omitempty"`
+	Conversation           ConversationDefaults `yaml:"conversation_defaults" json:"conversation_defaults"`
+	ServerToolRules        ServerToolRules      `yaml:"server_tool_rules,omitempty" json:"server_tool_rules,omitempty"`
+	CollectServerToolStats bool                 `yaml:"collect_server_tool_stats,omitempty" json:"collect_server_tool_stats"`
+	WarnPercent            float64              `yaml:"warn_percent" json:"warn_percent"`
+	CritPercent            float64              `yaml:"crit_percent" json:"crit_percent"`
 
 	path string `yaml:"-"`
 }
@@ -93,6 +96,7 @@ func Default() *Config {
 		RequestTimeout:     Duration(10 * time.Minute),
 		WarnPercent:        80,
 		CritPercent:        95,
+		Conversation:       ConversationDefaults{UI: "ru", Programming: "1c", Comments: "ru"},
 		Listeners: []Listener{
 			{Addr: "127.0.0.1:47831", Kind: KindGateway},
 			{Addr: "127.0.0.1:47830", Kind: KindAdmin},
@@ -117,6 +121,14 @@ func Load(path string) (*Config, error) {
 	cfg.path = path
 	cfg.applyEnv()
 	cfg.normalize()
+	conversation, err := cfg.Conversation.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	cfg.Conversation = conversation
+	if err := cfg.ServerToolRules.Validate(); err != nil {
+		return nil, err
+	}
 	if err := cfg.ValidateAlertChannels(); err != nil {
 		return nil, err
 	}

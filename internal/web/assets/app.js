@@ -24,6 +24,8 @@ const state = {
   logTotal: 0,
   logFilter: { tokenId: '', protocol: '', statusGroup: '', from: '', to: '' },
   logSelected: null,
+  serverToolStatsDays: '7',
+  serverToolStatsUntil: '',
 };
 
 const app = document.getElementById('app');
@@ -506,6 +508,7 @@ const ICONS = {
   tokens: '<path d="M4 8a2 2 0 0 1 2-2h7l6 6-7 7-8-8z"/><circle cx="8.5" cy="9.5" r="1.2"/>',
   sessions: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   logs: '<path d="M6 3h9l4 4v14H6z"/><path d="M9 12h6M9 16h6"/>',
+  'tool-stats': '<path d="M4 19h16M7 15v-4M12 15V5M17 15V8"/>',
   alerts: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>',
   listeners: '<circle cx="12" cy="12" r="2.2"/><path d="M8.4 8.4a5.1 5.1 0 0 0 0 7.2M5.6 5.6a9.1 9.1 0 0 0 0 12.8"/><path d="M8.4 8.4a5.1 5.1 0 0 0 0 7.2M5.6 5.6a9.1 9.1 0 0 0 0 12.8" transform="translate(24 0) scale(-1 1)"/>',
   settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
@@ -523,7 +526,7 @@ const LOGO = `<span class="brand-logo" aria-hidden="true">
 
 const VIEWS = [
   { group: 'Доступ', items: [['keys', 'Ключи'], ['tokens', 'Токены']] },
-  { group: 'Мониторинг', items: [['overview', 'Обзор'], ['logs', 'Журнал'], ['sessions', 'Сессии'], ['alerts', 'Уведомления']] },
+  { group: 'Мониторинг', items: [['overview', 'Обзор'], ['logs', 'Журнал'], ['tool-stats', 'Инструменты'], ['sessions', 'Сессии'], ['alerts', 'Уведомления']] },
   { group: 'Система', items: [['listeners', 'Слушатели'], ['settings', 'Настройки'], ['connect', 'Подключение']] },
 ];
 
@@ -582,6 +585,7 @@ async function go(view) {
     else if (view === 'tokens') await renderTokens(main, revision);
     else if (view === 'sessions') await renderSessions(main, revision);
     else if (view === 'logs') await renderLogs(main, revision);
+    else if (view === 'tool-stats') await renderServerToolStats(main, revision);
     else if (view === 'alerts') await renderAlerts(main, revision);
     else if (view === 'alert-history') await renderAlertHistory(main, revision);
     else if (view === 'listeners') await renderListeners(main, revision);
@@ -854,11 +858,16 @@ async function openKeyEdit(id) {
           <button type="button" class="btn ghost" data-key-copy onclick="copyKeyField()" disabled>Копировать</button>
         </div>
       </section>
+      <details class="dialog-section server-tools-section">
+        <summary>Серверные инструменты</summary>
+        <div data-key-server-tools><p class="muted small">Загрузка…</p></div>
+      </details>
       <p class="dialog-meta muted small">Статус: ${esc(keyStatusText(k))} · токенов ${tokenCount} · создан ${fmtTime(k.created_at)}</p>
       <p class="field-error" data-dialog-error role="alert" hidden></p>`,
-    iconBtn('save', 'Сохранить', { 'data-dialog-save': '', onclick: `saveKeyEdit(${k.id})` }, 'primary'),
+    `<button type="button" class="btn primary" data-dialog-save onclick="saveKeyEdit(${k.id})">Сохранить</button>`,
     { subtitle: k.name });
   mountDialog(wrap, closeKeyEdit, '#e_name');
+  loadKeyServerTools(wrap, k);
   try {
     const { key } = await api('/api/keys/' + id + '/reveal', { method: 'POST' });
     if (wrap.isConnected && key) {
@@ -893,6 +902,8 @@ async function saveKeyEdit(id) {
   const field = wrap.querySelector('#e_key');
   const keyVal = field.value.trim();
   const body = { name, tariff_label: tariff };
+  const rules = wrap.querySelector('[data-server-tool-rules]');
+  if (rules) body.server_tool_rules = readServerToolRules(rules);
   if (!field.readOnly && keyVal && keyVal !== wrap.dataset.secret) body.key = keyVal;
   const chk = document.getElementById('e_enabled');
   if (chk) body.disabled = !chk.checked;
@@ -1229,7 +1240,7 @@ function openTokenEdit(id) {
         <button type="button" class="btn ghost" data-token-rotate onclick="rotateTokenField(${t.id})">Перевыпустить токен</button>
       </section>
       <p class="field-error" data-dialog-error role="alert" hidden></p>`,
-    iconBtn('save', 'Сохранить', { 'data-dialog-save': '', onclick: `saveTokenEdit(${t.id})` }, 'primary'),
+    `<button type="button" class="btn primary" data-dialog-save onclick="saveTokenEdit(${t.id})">Сохранить</button>`,
     { subtitle: t.name });
   mountDialog(wrap, closeTokenEdit, '#te_name');
 }
@@ -1356,7 +1367,7 @@ async function renderSessions(main, revision) {
 
   main.innerHTML = `
     <header class="row page-heading">
-      <h1>Сессии ${infoBtn('Сброс удаляет привязку к диалогу Напарника. Следующий запрос создаст новый диалог.', 'Про сессии')}</h1>
+      <h1>Сессии ${infoBtn('Контекст показывает последний замер по ветке на стороне 1С. Замеры появляются после запросов. Сброс удаляет привязку, следующий запрос создаёт новый диалог.', 'Про сессии')}</h1>
       <button type="button" id="reset-all-sessions" class="btn danger" onclick="resetAllSessions()" ${state.resettingSessions ? 'disabled' : ''}>
         ${state.resettingSessions ? 'Разрываем сессии…' : 'Разорвать все сессии'}
       </button>
@@ -1366,13 +1377,14 @@ async function renderSessions(main, revision) {
         <span class="spacer"></span>${iconBtn('refresh', 'Обновить сессии', "go('sessions')")}</div>
       <div class="console-table-scroll console-entity-table console-session-table">
       <table aria-label="Список сессий">
-        <thead><tr><th>Токен</th><th>Протокол</th><th>Сессия</th><th>Диалог</th><th>Обновлена</th><th>Действие</th></tr></thead>
+        <thead><tr><th>Токен</th><th>Протокол</th><th>Сессия</th><th>Диалог</th><th>Контекст</th><th>Обновлена</th><th>Действие</th></tr></thead>
         <tbody>
           ${sessions.map((s) => `<tr>
             <td>${esc(tokenName(s.token_id))}</td>
             <td><span class="badge">${esc(LOG_PROTOCOLS[s.protocol] || s.protocol || '—')}</span></td>
             <td class="mono small" data-label="Сессия" title="${esc(s.session_id)}">${esc(cutSessionID(s.session_id, 24))}</td>
             <td class="mono small muted" data-label="Диалог" title="${esc(s.conversation)}">${esc(cutSessionID(s.conversation, 8))}</td>
+            <td data-label="Контекст">${branchContextHTML(s.branch_context) || '<span class="muted">—</span>'}</td>
             <td class="small muted" data-label="Обновлена">${fmtTime(s.updated_at)}</td>
             <td class="actions">
               ${iconBtn('unlink', 'Сбросить сессию — следующий запрос начнёт новый диалог', {
@@ -1380,7 +1392,7 @@ async function renderSessions(main, revision) {
                 'data-protocol': s.protocol, 'data-session-id': s.session_id,
               })}
             </td>
-          </tr>`).join('') || '<tr><td colspan="6" class="muted">Активных сессий нет</td></tr>'}
+          </tr>`).join('') || '<tr><td colspan="7" class="muted">Активных сессий нет</td></tr>'}
         </tbody>
       </table>
       </div>
@@ -1391,6 +1403,16 @@ async function renderSessions(main, revision) {
       resetSession(tokenId, protocol, sessionId);
     });
   });
+}
+
+function branchContextHTML(ctx) {
+  if (!ctx || ctx.max_context_length <= 0) return '';
+  const percent = ctx.token_count / ctx.max_context_length * 100;
+  return `<div class="branch-context" title="${esc(`Ветка ${ctx.branch} · ${fmtDateTime(ctx.measured_at)}`)}">
+    <span><strong>${fmtPct(percent)}</strong> <small>${fmtNum(ctx.token_count)} / ${fmtNum(ctx.max_context_length)}</small></span>
+    <progress aria-label="Заполнение контекста" max="100" value="${Math.min(100, percent)}"></progress>
+    ${ctx.before_compact ? '<small class="muted">До запроса на сжатие</small>' : ''}
+  </div>`;
 }
 
 function cutSessionID(value, size) {
@@ -1734,6 +1756,11 @@ function openLogEntry(id) {
       ${e.status >= 400 ? `<p class="console-error"><strong>${esc(logErrorLabel(e))}</strong>
         ${e.error_type ? `<code>${esc(e.error_type)}</code>` : ''}</p>` : ''}
       ${logTraceHTML(e.trace)}
+      ${e.trace?.branch_context ? `<section class="log-trace" aria-label="Контекст ветки">
+        <h3>Контекст ветки</h3>${branchContextHTML(e.trace.branch_context)}
+        <p class="muted small">Замер 1С · ${fmtDateTime(e.trace.branch_context.measured_at)}</p>
+      </section>` : ''}
+      ${logServerToolsHTML(e.trace?.server_tools)}
       <div class="log-facts">
         ${fact('Токен', tokenLabel)}
         ${fact('Ключ', esc(key.name || '#' + e.key_id))}
@@ -1785,6 +1812,48 @@ function logTraceHTML(trace) {
       <div><dt>Движок завершил обработку</dt><dd>+${fmtLogLatency(trace.engine_ms)}</dd></div>
     </dl>
     <p class="muted small">Время со знаком «+» отсчитывается от входа запроса в движок шлюза.</p>
+  </section>`;
+}
+
+function serverToolCallStatus(tool) {
+  return tool.status === 'rejected' ? 'Отклонён' : tool.status === 'accepted' ? 'Разрешён' : 'Получен прогресс';
+}
+
+function serverToolCallStages(tool) {
+  const results = { ok: 'Есть результат', error: 'Ошибка инструмента', timeout: 'Превышено время ожидания', ignored: 'Вызов пропущен' };
+  return [
+    tool.progress_ms != null ? `Первый прогресс +${fmtLogLatency(tool.progress_ms)}` : '',
+    tool.acknowledged_ms != null ? `Подтверждение 1С +${fmtLogLatency(tool.acknowledged_ms)}` : '',
+    tool.result_status && Object.hasOwn(results, tool.result_status) ? results[tool.result_status] : '',
+    tool.duration_ms != null ? `От первого прогресса до результата ${fmtLogLatency(tool.duration_ms)}` : '',
+    tool.reply_wait_ms != null ? `До следующего ответа после разрешения ${fmtLogLatency(tool.reply_wait_ms)}` : '',
+    tool.progress_ms != null && !tool.result_status ? 'Отдельный результат не получен' : '',
+  ].filter(Boolean).map(esc).join(' · ');
+}
+
+function logServerToolsHTML(tools) {
+  if (!tools?.length) return '';
+  const groups = new Map();
+  for (const tool of tools) {
+    if (!groups.has(tool.name)) groups.set(tool.name, []);
+    groups.get(tool.name).push(tool);
+  }
+  return `<section class="log-trace" aria-label="Серверные инструменты">
+    <h3>Серверные инструменты</h3>
+    <dl class="tool-trace-list">${[...groups].map(([name, calls]) => {
+      const statuses = new Set(calls.map(serverToolCallStatus));
+      const status = statuses.size === 1 ? statuses.values().next().value : 'Разные статусы';
+      const multiple = calls.length > 1;
+      const stages = multiple ? '' : serverToolCallStages(calls[0]);
+      return `<div><dt title="${esc(name)}">${esc(serverToolLabel(name))}
+        ${multiple ? `<span class="badge" aria-label="Вызовов: ${calls.length}">×${fmtNum(calls.length)}</span>` : ''}</dt><dd>${status}</dd>
+        ${multiple ? `<dd class="tool-trace-meta"><details class="tool-trace-calls"><summary>Подробнее о вызовах</summary>
+          <ol>${calls.map((call) => {
+            const details = serverToolCallStages(call);
+            return `<li>${serverToolCallStatus(call)}${details ? `<p class="muted">${details}</p>` : ''}</li>`;
+          }).join('')}</ol></details></dd>` : ''}
+        ${stages ? `<dd class="tool-trace-meta muted small">${stages}</dd>` : ''}</div>`;
+    }).join('')}</dl>
   </section>`;
 }
 
@@ -2010,8 +2079,148 @@ async function saveListeners() {
 
 /* ---------- настройки ---------- */
 
+const SERVER_TOOL_INFO = {
+  mcp__web__fetch: ['Чтение веб-страниц', 'Запрашивает содержимое веб-страницы по адресу.'],
+  'mcp__knowledge-hub__Search_ITS': ['Поиск по ИТС', 'Ищет материалы в информационной системе 1С:ИТС.'],
+  'mcp__knowledge-hub__Fetch_ITS': ['Чтение ИТС', 'Получает содержимое материала 1С:ИТС.'],
+  'mcp__knowledge-hub__Search_Documentation': ['Поиск по документации', 'Ищет материалы в документации 1С.'],
+  'mcp__knowledge-hub__Fetch_Documentation': ['Чтение документации', 'Получает содержимое раздела документации 1С.'],
+  'mcp__syntax-checker__validate': ['Проверка синтаксиса', 'Проверяет синтаксис переданного кода.'],
+  RenameChat: ['Переименование чата', 'Меняет название диалога.'],
+};
+
+function serverToolLabel(name) {
+  return Object.hasOwn(SERVER_TOOL_INFO, name) ? SERVER_TOOL_INFO[name][0] : name;
+}
+
+async function renderServerToolStats(main, revision) {
+  const filter = new URLSearchParams({ days: state.serverToolStatsDays });
+  if (state.serverToolStatsUntil) filter.set('until', state.serverToolStatsUntil);
+  const { enabled, rows, today } = await api('/api/server-tools/stats?' + filter);
+  if (revision !== state.viewRevision) return;
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row.day)) groups.set(row.day, []);
+    groups.get(row.day).push(row);
+  }
+  main.innerHTML = `
+    <header class="row page-heading">
+      <h1>Серверные инструменты ${infoBtn('Счётчики учитывают запросы 1С на вызов инструмента по местному времени сервера. «Разрешено» означает решение шлюза. Описания известных инструментов взяты из подсказок шлюза. Счётчики хранятся отдельно от журнала запросов.', 'О статистике инструментов')}</h1>
+      <label class="switch">
+        <input type="checkbox" role="switch" onchange="saveServerToolStats(this)" ${enabled ? 'checked' : ''}>
+        <span class="track"><span class="knob"></span></span><span>Собирать статистику</span>
+      </label>
+    </header>
+    <section class="card console-panel">
+      <div class="row card-head tool-stats-filters">
+        <label class="inline-label">Период <select oninput="state.serverToolStatsDays=this.value;go('tool-stats')">
+          ${[['1', 'Один день'], ['7', '7 дней'], ['30', '30 дней']].map(([days, label]) =>
+            `<option value="${days}" ${days === state.serverToolStatsDays ? 'selected' : ''}>${label}</option>`).join('')}
+        </select></label>
+        <label class="inline-label">До <input type="date" value="${esc(state.serverToolStatsUntil || today)}" max="${esc(today)}" onchange="state.serverToolStatsUntil=this.value;go('tool-stats')"></label>
+        ${iconBtn('refresh', 'Обновить статистику', "go('tool-stats')")}
+        <button type="button" class="btn danger" onclick="purgeServerToolStats(this)">Очистить статистику</button>
+      </div>
+      ${groups.size ? `<table class="tool-stats-table">
+        <thead><tr><th scope="col">Инструмент</th><th scope="col">Всего</th><th scope="col">Разрешено</th><th scope="col">Отклонено</th></tr></thead>
+        ${[...groups].map(([date, tools]) => `<tbody><tr class="tool-stats-date"><th colspan="4" scope="rowgroup">${date === today ? 'Сегодня · ' : ''}${esc(date.split('-').reverse().join('.'))}</th></tr>
+          ${tools.map(({ name, allowed, rejected }) => {
+            const description = Object.hasOwn(SERVER_TOOL_INFO, name) ? SERVER_TOOL_INFO[name][1] : '';
+            return `<tr><td title="${esc(name)}">${esc(serverToolLabel(name))}${description ? `<small class="muted">${esc(description)}</small>` : ''}</td>
+              <td>${fmtNum(allowed + rejected)}</td><td>${fmtNum(allowed)}</td><td>${fmtNum(rejected)}</td></tr>`;
+          }).join('')}</tbody>`).join('')}
+      </table>` : `<p class="muted">${enabled ? 'За выбранный период вызовов пока нет.' : 'Включите сбор, чтобы видеть вызовы по дням.'}</p>`}
+    </section>`;
+}
+
+async function purgeServerToolStats(button) {
+  button.disabled = true;
+  try {
+    const ok = await confirmDialog({
+      title: 'Очистить статистику инструментов?',
+      text: 'Будут удалены счётчики за все дни. Если сбор включён, новые вызовы начнут новый подсчёт.',
+      ok: 'Очистить',
+      danger: true,
+    });
+    if (!ok) return;
+    await api('/api/server-tools/stats', { method: 'DELETE' });
+    toast('Статистика инструментов очищена');
+    if (state.view === 'tool-stats') go('tool-stats');
+  } catch (e) { toast(e.message, true); }
+  finally { button.disabled = false; }
+}
+
+async function saveServerToolStats(field) {
+  const enabled = field.checked;
+  field.disabled = true;
+  try {
+    await api('/api/settings', { method: 'PUT', body: { collect_server_tool_stats: enabled } });
+    if (field.isConnected) go('tool-stats');
+  } catch (e) {
+    field.checked = !enabled;
+    toast(e.message, true);
+  } finally {
+    field.disabled = false;
+  }
+}
+
+function serverToolRulesHTML(rules, observed, inherited) {
+  const recent = new Set(observed || []);
+  const names = [...new Set([...Object.keys(SERVER_TOOL_INFO), ...recent,
+    ...Object.keys(rules || {}), ...Object.keys(inherited || {})])];
+  const global = inherited === undefined;
+  return `<div class="server-tool-rules" data-server-tool-rules>${names.map((name, index) => {
+    const [label, description] = Object.hasOwn(SERVER_TOOL_INFO, name) ? SERVER_TOOL_INFO[name]
+      : [name.split('__').at(-1).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_+/g, ' ').trim() || 'Инструмент'];
+    const id = `server-tool-${global ? 'global' : 'key'}-${index}`;
+    const selected = rules?.[name] === true ? 'allow' : rules?.[name] === false ? 'deny' : '';
+    const defaultLabel = global ? 'По умолчанию' : 'По настройкам';
+    return `<div class="server-tool-rule">
+      <div class="server-tool-name">
+        <label for="${id}">${esc(label)}</label>
+        <button type="button" class="info-btn" aria-label="Об инструменте ${esc(label)}" aria-controls="${id}-info" aria-expanded="false" onclick="toggleServerToolInfo(this)">i</button>
+        ${recent.has(name) ? '<span class="badge">В журнале</span>' : ''}
+      </div>
+      <select id="${id}" data-tool-name="${esc(name)}">
+        <option value="" ${selected === '' ? 'selected' : ''}>${defaultLabel}</option>
+        <option value="allow" ${selected === 'allow' ? 'selected' : ''}>Разрешать</option>
+        <option value="deny" ${selected === 'deny' ? 'selected' : ''}>Отклонять</option>
+      </select>
+      <div id="${id}-info" class="server-tool-help muted small" hidden>
+        ${description ? `<p>${esc(description)}</p>` : ''}
+        <p>Техническое имя <code>${esc(name)}</code></p>
+        <p>${global ? 'Без правила: разрешать.' : `Общее правило: ${inherited[name] === false ? 'отклонять' : 'разрешать'}.`}</p>
+        ${observed ? `<p>${recent.has(name) ? 'Вызов есть в недавних записях журнала.' : 'В недавних записях журнала вызов не найден.'}</p>` : ''}
+      </div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function toggleServerToolInfo(button) {
+  const panel = document.getElementById(button.getAttribute('aria-controls'));
+  panel.hidden = !panel.hidden;
+  button.setAttribute('aria-expanded', String(!panel.hidden));
+}
+
+function readServerToolRules(root) {
+  return Object.fromEntries([...root.querySelectorAll('select[data-tool-name]')]
+    .filter((field) => field.value !== '').map((field) => [field.dataset.toolName, field.value === 'allow']));
+}
+
+async function loadKeyServerTools(wrap, key) {
+  const root = wrap.querySelector('[data-key-server-tools]');
+  try {
+    const [settings, observed] = await Promise.all([api('/api/settings'), api(`/api/server-tools?key_id=${key.id}`)]);
+    if (!wrap.isConnected) return;
+    root.innerHTML = `<p class="muted small">Настройки действуют для токенов этого ключа.</p>
+      ${serverToolRulesHTML(key.server_tool_rules, observed, settings.server_tool_rules || {})}`;
+  } catch (e) {
+    if (wrap.isConnected) root.textContent = e.message;
+  }
+}
+
 async function renderSettings(main, revision) {
-  const s = await api('/api/settings');
+  const [s, observed] = await Promise.all([api('/api/settings'), api('/api/server-tools').catch(() => null)]);
   if (state.view !== 'settings' || revision !== state.viewRevision) return;
   state.settings = s;
   main.innerHTML = `
@@ -2062,6 +2271,27 @@ async function renderSettings(main, revision) {
       </div>
     </section>
 
+    <section class="card console-panel console-settings-wide">
+      <h2>Новые диалоги</h2>
+      <div class="console-settings-fields">
+        <label>Язык интерфейса
+          <select id="s_ui_lang"><option value="ru">Русский</option><option value="en" ${s.conversation_defaults?.ui_language === 'en' ? 'selected' : ''}>English</option></select>
+        </label>
+        <label>Язык программирования
+          <input id="s_programming_lang" value="${esc(s.conversation_defaults?.programming_language || '1c')}" placeholder="1c или java" maxlength="32">
+        </label>
+        <label>Язык комментариев
+          <select id="s_comments_lang"><option value="ru">Русский</option><option value="en" ${s.conversation_defaults?.script_language === 'en' ? 'selected' : ''}>English</option></select>
+        </label>
+      </div>
+    </section>
+    <section class="card console-panel console-settings-wide" id="s_tools">
+      <h2>Серверные инструменты ${infoBtn('Известные имена добавлены в шлюз. Пометка «В журнале» означает, что Напарник запрашивал инструмент в недавних записях. Публичный API 1С передаёт имя при вызове. Здесь задаются общие разрешения.', 'Про серверные инструменты')}</h2>
+      <button type="button" class="console-link" onclick="go('tool-stats')">Статистика вызовов</button>
+      ${observed === null ? '<p class="muted small">Не удалось прочитать имена инструментов из журнала.</p>' : ''}
+      ${serverToolRulesHTML(s.server_tool_rules, observed)}
+    </section>
+
     <section class="card console-panel settings-monitoring">
       <h2>Мониторинг и алерты ${infoBtn('Опрос бюджетов ключей и уведомления при смене уровня расхода. Период вводится числом с единицей: 30s, 5m, 1h (минимум 30s).', 'Про мониторинг')}</h2>
       <div class="console-settings-fields">
@@ -2087,7 +2317,7 @@ async function renderSettings(main, revision) {
     </section>
     </div>`;
   state.settingsInitial = JSON.stringify(readSettingsForm());
-  main.querySelectorAll('[id^="s_"]').forEach((field) => field.addEventListener('input', updateSettingsDirty));
+  main.querySelectorAll('[id^="s_"], #s_tools select').forEach((field) => field.addEventListener('input', updateSettingsDirty));
 }
 
 /* ---------- уведомления ---------- */
@@ -2374,6 +2604,12 @@ function readSettingsForm() {
     warn_percent: Number(document.getElementById('s_warn').value),
     crit_percent: Number(document.getElementById('s_crit').value),
     upstream_base: state.settings.upstream_base,
+    conversation_defaults: {
+      ui_language: document.getElementById('s_ui_lang').value,
+      programming_language: document.getElementById('s_programming_lang').value.trim(),
+      script_language: document.getElementById('s_comments_lang').value,
+    },
+    server_tool_rules: readServerToolRules(document.getElementById('s_tools')),
   };
 }
 

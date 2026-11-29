@@ -75,6 +75,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/listeners", s.putListeners)
 
 	mux.HandleFunc("GET /api/settings", s.getSettings)
+	mux.HandleFunc("GET /api/server-tools", s.recentServerTools)
+	mux.HandleFunc("GET /api/server-tools/stats", s.serverToolStats)
+	mux.HandleFunc("DELETE /api/server-tools/stats", s.purgeServerToolStats)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("POST /api/settings/alerts/test", s.testAlert)
 	mux.HandleFunc("GET /api/alerts/history", s.alertHistory)
@@ -261,7 +264,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.TariffLabel != "" {
-		_ = s.Store.UpdateKeyMeta(r.Context(), id, req.Name, req.TariffLabel, false)
+		_ = s.Store.UpdateKey(r.Context(), id, store.KeyUpdate{Name: req.Name, TariffLabel: req.TariffLabel})
 	}
 	// Сразу проверяем ключ, чтобы в списке был статус и бюджет.
 	go func() {
@@ -289,27 +292,31 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name        *string `json:"name"`
-		TariffLabel *string `json:"tariff_label"`
-		Disabled    *bool   `json:"disabled"`
-		Key         *string `json:"key"`
+		Name            *string                `json:"name"`
+		TariffLabel     *string                `json:"tariff_label"`
+		Disabled        *bool                  `json:"disabled"`
+		Key             *string                `json:"key"`
+		ServerToolRules config.ServerToolRules `json:"server_tool_rules"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Не удалось разобрать запрос"})
 		return
 	}
+	if err := req.ServerToolRules.Validate(); err != nil {
+		httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	var encrypted []byte
+	var hint string
 	if req.Key != nil {
 		plain := strings.TrimSpace(*req.Key)
 		if plain != "" {
-			enc, err := s.Cipher.Encrypt(plain)
+			encrypted, err = s.Cipher.Encrypt(plain)
 			if err != nil {
 				s.fail(w, err)
 				return
 			}
-			if err := s.Store.UpdateKeySecret(r.Context(), id, enc, secrets.KeyHint(plain)); err != nil {
-				s.fail(w, err)
-				return
-			}
+			hint = secrets.KeyHint(plain)
 		}
 	}
 	name := key.Name
@@ -335,7 +342,10 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 	if req.Disabled != nil {
 		disabled = *req.Disabled
 	}
-	if err := s.Store.UpdateKeyMeta(r.Context(), id, name, tariff, disabled); err != nil {
+	if err := s.Store.UpdateKey(r.Context(), id, store.KeyUpdate{
+		Name: name, TariffLabel: tariff, Disabled: disabled,
+		ServerToolRules: req.ServerToolRules, Secret: encrypted, Hint: hint,
+	}); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -976,15 +986,18 @@ func (s *Server) putListeners(w http.ResponseWriter, r *http.Request) {
 // ---------- настройки ----------
 
 type settingsView struct {
-	ModelID            string  `json:"model_id"`
-	StreamMode         string  `json:"stream_mode"`
-	AutoCompactAt      float64 `json:"auto_compact_at"`
-	SessionTTL         string  `json:"session_ttl"`
-	RequestTimeout     string  `json:"request_timeout"`
-	BudgetPollInterval string  `json:"budget_poll_interval"`
-	WarnPercent        float64 `json:"warn_percent"`
-	CritPercent        float64 `json:"crit_percent"`
-	UpstreamBase       string  `json:"upstream_base"`
+	CollectServerToolStats *bool                        `json:"collect_server_tool_stats,omitempty"`
+	Conversation           *config.ConversationDefaults `json:"conversation_defaults,omitempty"`
+	ServerToolRules        config.ServerToolRules       `json:"server_tool_rules,omitempty"`
+	ModelID                string                       `json:"model_id"`
+	StreamMode             string                       `json:"stream_mode"`
+	AutoCompactAt          float64                      `json:"auto_compact_at"`
+	SessionTTL             string                       `json:"session_ttl"`
+	RequestTimeout         string                       `json:"request_timeout"`
+	BudgetPollInterval     string                       `json:"budget_poll_interval"`
+	WarnPercent            float64                      `json:"warn_percent"`
+	CritPercent            float64                      `json:"crit_percent"`
+	UpstreamBase           string                       `json:"upstream_base"`
 	alertInputs
 	AlertWebhookSaved    bool                `json:"alert_webhook_configured"`
 	AlertTelegramSaved   bool                `json:"alert_telegram_token_configured"`
@@ -1020,21 +1033,24 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Cfg.Snapshot()
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, settingsView{
-		ModelID:              cfg.ModelName(),
-		StreamMode:           cfg.StreamMode,
-		AutoCompactAt:        cfg.AutoCompactAt,
-		SessionTTL:           cfg.SessionTTL.D().String(),
-		RequestTimeout:       cfg.RequestTimeout.D().String(),
-		BudgetPollInterval:   cfg.BudgetPollInterval.D().String(),
-		WarnPercent:          cfg.WarnPercent,
-		CritPercent:          cfg.CritPercent,
-		UpstreamBase:         cfg.UpstreamBase,
-		alertInputs:          alertInputs{TelegramChat: &cfg.AlertTelegramChat, YandexChat: &cfg.AlertYandexChat},
-		AlertWebhookSaved:    cfg.AlertWebhook != "",
-		AlertTelegramSaved:   cfg.AlertTelegramToken != "",
-		AlertMattermostSaved: cfg.AlertMattermostURL != "",
-		AlertYandexSaved:     cfg.AlertYandexToken != "",
-		AlertRules:           cfg.AlertRules,
+		ModelID:                cfg.ModelName(),
+		Conversation:           &cfg.Conversation,
+		ServerToolRules:        cfg.ServerToolRules,
+		CollectServerToolStats: &cfg.CollectServerToolStats,
+		StreamMode:             cfg.StreamMode,
+		AutoCompactAt:          cfg.AutoCompactAt,
+		SessionTTL:             cfg.SessionTTL.D().String(),
+		RequestTimeout:         cfg.RequestTimeout.D().String(),
+		BudgetPollInterval:     cfg.BudgetPollInterval.D().String(),
+		WarnPercent:            cfg.WarnPercent,
+		CritPercent:            cfg.CritPercent,
+		UpstreamBase:           cfg.UpstreamBase,
+		alertInputs:            alertInputs{TelegramChat: &cfg.AlertTelegramChat, YandexChat: &cfg.AlertYandexChat},
+		AlertWebhookSaved:      cfg.AlertWebhook != "",
+		AlertTelegramSaved:     cfg.AlertTelegramToken != "",
+		AlertMattermostSaved:   cfg.AlertMattermostURL != "",
+		AlertYandexSaved:       cfg.AlertYandexToken != "",
+		AlertRules:             cfg.AlertRules,
 	})
 }
 
@@ -1057,6 +1073,22 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func applySettings(next *config.Config, req settingsView) error {
+	if req.CollectServerToolStats != nil {
+		next.CollectServerToolStats = *req.CollectServerToolStats
+	}
+	if req.Conversation != nil {
+		defaults, err := req.Conversation.Normalize()
+		if err != nil {
+			return err
+		}
+		next.Conversation = defaults
+	}
+	if req.ServerToolRules != nil {
+		if err := req.ServerToolRules.Validate(); err != nil {
+			return err
+		}
+		next.ServerToolRules = req.ServerToolRules
+	}
 	if req.ModelID != "" {
 		id, err := normalizeModelID(req.ModelID)
 		if err != nil {
@@ -1108,6 +1140,69 @@ func applySettings(next *config.Config, req settingsView) error {
 		next.AlertRules = req.AlertRules
 	}
 	return req.alertInputs.apply(next)
+}
+
+func (s *Server) recentServerTools(w http.ResponseWriter, r *http.Request) {
+	var keyID int64
+	if raw := r.URL.Query().Get("key_id"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 {
+			httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": "Неверный id ключа"})
+			return
+		}
+		keyID = id
+	}
+	names, err := s.Store.RecentServerTools(r.Context(), keyID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, names)
+}
+
+func (s *Server) serverToolStats(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	days := 7
+	if raw := q.Get("days"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 31 {
+			httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": "Выберите период от 1 до 31 дня"})
+			return
+		}
+		days = value
+	}
+	today := time.Now().In(time.Local)
+	until := today
+	if raw := q.Get("until"); raw != "" {
+		var err error
+		until, err = time.ParseInLocation(time.DateOnly, raw, time.Local)
+		if err != nil {
+			httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": "Неверная дата окончания периода"})
+			return
+		}
+	}
+	rows, err := s.Store.ServerToolDaily(r.Context(), until.AddDate(0, 0, 1-days).Format(time.DateOnly), until.Format(time.DateOnly))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"enabled": s.Cfg.Snapshot().CollectServerToolStats,
+		"today":   today.Format(time.DateOnly),
+		"rows":    rows,
+	})
+}
+
+func (s *Server) purgeServerToolStats(w http.ResponseWriter, r *http.Request) {
+	deleted, err := s.Store.PurgeServerToolDaily(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.Log.Info("статистика серверных инструментов очищена", "deleted", deleted)
+	httpx.JSON(w, http.StatusOK, map[string]int64{"deleted": deleted})
 }
 
 // ---------- сниппеты подключения ----------

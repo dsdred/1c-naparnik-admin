@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"naparnikadmin/internal/config"
 	"naparnikadmin/internal/secrets"
 	"naparnikadmin/internal/store"
 )
@@ -18,8 +19,9 @@ type Auth struct {
 
 // Principal — аутентифицированный клиент.
 type Principal struct {
-	Token store.Token
-	Key   string // расшифрованный ключ Напарника
+	Token           store.Token
+	Key             string // расшифрованный ключ Напарника
+	ServerToolRules config.ServerToolRules
 }
 
 // FromBearer достаёт токен из заголовка Authorization: Bearer.
@@ -93,5 +95,5 @@ func (a *Auth) Check(ctx context.Context, plain string, protocols ...string) (*P
 	if keyInfo.Disabled {
 		return nil, NewError(http.StatusPaymentRequired, "no_active_tariff", "Ключ Напарника отключён в админке.")
 	}
-	return &Principal{Token: tok, Key: key}, nil
+	return &Principal{Token: tok, Key: key, ServerToolRules: keyInfo.ServerToolRules}, nil
 }

@@ -42,12 +42,27 @@ func TestKeyLifecycle(t *testing.T) {
 	if err := st.UpdateKeyStatus(ctx, id, "active", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdateKeyMeta(ctx, id, "Новый", "Проф", true); err != nil {
+	if err := st.UpdateKey(ctx, id, KeyUpdate{Name: "Новый", TariffLabel: "Проф", Disabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	key, _ := st.GetKey(ctx, id)
 	if key.Name != "Новый" || key.TariffLabel != "Проф" || !key.Disabled || key.Status != "active" {
 		t.Fatalf("метаданные не обновились: %+v", key)
+	}
+	if err := st.UpdateKey(ctx, id, KeyUpdate{
+		Name: key.Name, TariffLabel: key.TariffLabel, Disabled: key.Disabled,
+		Secret: []byte{4, 5}, Hint: "…new", ServerToolRules: map[string]bool{"tool": false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key, err = st.GetKey(ctx, id)
+	allowed, configured := key.ServerToolRules["tool"]
+	if err != nil || key.Status != "unknown" || key.KeyHint != "…new" || !configured || allowed {
+		t.Fatalf("секрет и правила ключа не обновились: %+v, %v", key, err)
+	}
+	enc, err = st.KeySecret(ctx, id)
+	if err != nil || string(enc) != "\x04\x05" {
+		t.Fatalf("секрет ключа не заменился: %v", err)
 	}
 	if err := st.DeleteKey(ctx, id); err != nil {
 		t.Fatal(err)

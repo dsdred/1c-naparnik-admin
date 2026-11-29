@@ -524,6 +524,29 @@ button.console-client:hover, button.console-client[aria-pressed="true"] {
 .connect-check-command { gap: 6px; }
 .connect-check-command code { overflow-wrap: anywhere; }
 .entity-key-hint { display: block; color: var(--muted-2); font-size: 11.5px; }
+.server-tools-section > summary { cursor: pointer; }
+.server-tools-section[open] > summary { margin-bottom: 10px; }
+.server-tool-rules { display: grid; }
+.server-tool-rule {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 9.5rem); align-items: center;
+  gap: 6px 10px; padding: 7px 0; border-top: 1px solid var(--border-soft);
+}
+.server-tool-name { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; }
+.server-tool-name label, .server-tool-help code { overflow-wrap: anywhere; }
+.server-tool-name .info-btn { margin-left: 0; }
+.server-tool-rule select { width: 100%; margin: 0; }
+.server-tool-help { grid-column: 1 / -1; padding: 8px 10px; background: var(--panel); border-radius: var(--radius-sm); }
+.server-tool-help p { margin: 0; }
+.server-tool-help p + p { margin-top: 5px; }
+.tool-stats-filters select, .tool-stats-filters input { width: auto; max-width: 100%; margin: 0; }
+.tool-stats-table th, .tool-stats-table td { text-align: right; }
+.tool-stats-table th:first-child, .tool-stats-table td:first-child { text-align: left; overflow-wrap: anywhere; }
+.tool-stats-table small { display: block; margin-top: 2px; }
+.tool-stats-date th { background: var(--panel-2); }
+@media (max-width: 500px) {
+  .tool-stats-table th, .tool-stats-table td { padding-inline: 5px; font-size: 11px; }
+  .tool-stats-table th { white-space: normal; letter-spacing: 0; overflow-wrap: anywhere; }
+}
 .console-settings {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(270px, 1fr);
@@ -1004,6 +1027,15 @@ pre {
 }
 .log-trace dt { color: var(--muted); }
 .log-trace dd { margin: 0; font-variant-numeric: tabular-nums; }
+.tool-trace-list dt { overflow-wrap: anywhere; }
+.tool-trace-list dd.tool-trace-meta { grid-column: 1 / -1; }
+.tool-trace-calls { font-size: 12px; }
+.tool-trace-calls summary { width: fit-content; cursor: pointer; }
+.tool-trace-calls ol { margin: 6px 0 0; padding-inline-start: 22px; }
+.tool-trace-calls li + li { margin-top: 5px; }
+.branch-context { display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
+.branch-context span { overflow-wrap: anywhere; }
+.branch-context progress { width: 100%; max-width: 180px; height: 6px; accent-color: var(--accent); }
 @media (max-width: 500px) {
   .log-detail .log-facts { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }

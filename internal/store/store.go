@@ -12,6 +12,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"naparnikadmin/internal/config"
 )
 
 // ErrNotFound возвращается, когда запись отсутствует.
@@ -25,14 +27,15 @@ type Store struct {
 
 // Key — ключ Напарника (секрет хранится в зашифрованном виде).
 type Key struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	KeyHint     string    `json:"key_hint"`
-	TariffLabel string    `json:"tariff_label"`
-	Status      string    `json:"status"`
-	StatusText  string    `json:"status_text"`
-	Disabled    bool      `json:"disabled"`
-	CreatedAt   time.Time `json:"created_at"`
+	ServerToolRules config.ServerToolRules `json:"server_tool_rules,omitempty"`
+	ID              int64                  `json:"id"`
+	Name            string                 `json:"name"`
+	KeyHint         string                 `json:"key_hint"`
+	TariffLabel     string                 `json:"tariff_label"`
+	Status          string                 `json:"status"`
+	StatusText      string                 `json:"status_text"`
+	Disabled        bool                   `json:"disabled"`
+	CreatedAt       time.Time              `json:"created_at"`
 }
 
 // Token — токен доступа к шлюзу, привязанный к ключу Напарника.
@@ -64,16 +67,17 @@ func (s *Store) TokenSecret(ctx context.Context, id int64) (string, error) {
 
 // Session — привязка клиентской сессии к диалогу Напарника.
 type Session struct {
-	TokenID      int64     `json:"token_id"`
-	Protocol     string    `json:"protocol"`
-	SessionID    string    `json:"session_id"`
-	Conversation string    `json:"conversation"`
-	Parent       string    `json:"parent"`
-	ToolsJSON    string    `json:"-"`
-	PendingJSON  string    `json:"-"`
-	Fingerprint  string    `json:"fingerprint"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	TokenID       int64          `json:"token_id"`
+	Protocol      string         `json:"protocol"`
+	SessionID     string         `json:"session_id"`
+	Conversation  string         `json:"conversation"`
+	Parent        string         `json:"parent"`
+	ToolsJSON     string         `json:"-"`
+	PendingJSON   string         `json:"-"`
+	Fingerprint   string         `json:"fingerprint"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+	BranchContext *BranchContext `json:"branch_context,omitempty"`
 }
 
 // Sample — замер бюджета ключа.
@@ -109,11 +113,32 @@ type LogEntry struct {
 
 // RequestTrace хранит измерения движка в миллисекундах. Этапы ответа отсчитываются от входа в движок.
 type RequestTrace struct {
-	QueueMS       int64  `json:"queue_ms"`
-	FirstPacketMS *int64 `json:"first_packet_ms,omitempty"`
-	FirstReplyMS  *int64 `json:"first_reply_ms,omitempty"`
-	EngineMS      int64  `json:"engine_ms"`
-	Dialog        string `json:"dialog,omitempty"`
+	QueueMS         int64                                  `json:"queue_ms"`
+	FirstPacketMS   *int64                                 `json:"first_packet_ms,omitempty"`
+	FirstReplyMS    *int64                                 `json:"first_reply_ms,omitempty"`
+	EngineMS        int64                                  `json:"engine_ms"`
+	Dialog          string                                 `json:"dialog,omitempty"`
+	ServerTools     []ServerToolDecision                   `json:"server_tools,omitempty"`
+	ServerToolStats map[string]map[string]ServerToolCounts `json:"-"`
+	BranchContext   *BranchContext                         `json:"branch_context,omitempty"`
+}
+
+type BranchContext struct {
+	Branch           string    `json:"branch"`
+	TokenCount       int       `json:"token_count"`
+	MaxContextLength int       `json:"max_context_length"`
+	MeasuredAt       time.Time `json:"measured_at"`
+	BeforeCompact    bool      `json:"before_compact,omitempty"`
+}
+
+type ServerToolDecision struct {
+	Name           string `json:"name"`
+	Status         string `json:"status,omitempty"`
+	ProgressMS     *int64 `json:"progress_ms,omitempty"`
+	AcknowledgedMS *int64 `json:"acknowledged_ms,omitempty"`
+	ResultStatus   string `json:"result_status,omitempty"`
+	DurationMS     *int64 `json:"duration_ms,omitempty"`
+	ReplyWaitMS    *int64 `json:"reply_wait_ms,omitempty"`
 }
 
 // Open открывает (и при необходимости создаёт) базу.
@@ -159,6 +184,7 @@ CREATE TABLE IF NOT EXISTS naparnik_keys (
 	status TEXT NOT NULL DEFAULT 'unknown',
 	status_text TEXT NOT NULL DEFAULT '',
 	disabled INTEGER NOT NULL DEFAULT 0,
+	tool_rules_json TEXT NOT NULL DEFAULT '{}',
 	created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS tokens (
@@ -184,6 +210,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	parent TEXT NOT NULL DEFAULT '',
 	tools_json TEXT NOT NULL DEFAULT '',
 	pending_json TEXT NOT NULL DEFAULT '',
+	context_json TEXT NOT NULL DEFAULT 'null',
 	fingerprint TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL,
@@ -229,6 +256,13 @@ CREATE TABLE IF NOT EXISTS request_log (
 );
 CREATE INDEX IF NOT EXISTS idx_log_ts ON request_log(ts);
 CREATE INDEX IF NOT EXISTS idx_log_key ON request_log(key_id, ts);
+CREATE TABLE IF NOT EXISTS server_tool_daily (
+	day TEXT NOT NULL,
+	name TEXT NOT NULL,
+	allowed INTEGER NOT NULL,
+	rejected INTEGER NOT NULL,
+	PRIMARY KEY(day, name)
+);
 CREATE TABLE IF NOT EXISTS alert_state (
 	key_id INTEGER NOT NULL REFERENCES naparnik_keys(id) ON DELETE CASCADE,
 	scope TEXT NOT NULL,
@@ -266,7 +300,9 @@ CREATE TABLE IF NOT EXISTS settings (
 	_, _ = s.db.Exec(`ALTER TABLE request_log ADD COLUMN prompt TEXT NOT NULL DEFAULT ''`)
 	for _, migration := range []struct{ check, alter string }{
 		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='pending_json'`, `ALTER TABLE sessions ADD COLUMN pending_json TEXT NOT NULL DEFAULT ''`},
+		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='context_json'`, `ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT 'null'`},
 		{`SELECT count(*) FROM pragma_table_info('request_log') WHERE name='trace_json'`, `ALTER TABLE request_log ADD COLUMN trace_json TEXT NOT NULL DEFAULT ''`},
+		{`SELECT count(*) FROM pragma_table_info('naparnik_keys') WHERE name='tool_rules_json'`, `ALTER TABLE naparnik_keys ADD COLUMN tool_rules_json TEXT NOT NULL DEFAULT '{}'`},
 	} {
 		var exists int
 		if err := s.db.QueryRow(migration.check).Scan(&exists); err != nil {
@@ -295,14 +331,6 @@ func (s *Store) CreateKey(ctx context.Context, name, hint string, enc []byte) (i
 		return 0, err
 	}
 	return res.LastInsertId()
-}
-
-// UpdateKeySecret заменяет секрет ключа и сбрасывает статус проверки.
-func (s *Store) UpdateKeySecret(ctx context.Context, id int64, enc []byte, hint string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE naparnik_keys SET key_enc=?, key_hint=?, status='unknown', status_text='' WHERE id=?`,
-		enc, hint, id)
-	return err
 }
 
 // KeyNameExists сообщает, занято ли название ключа.
@@ -336,7 +364,7 @@ func (s *Store) UpdateKeyHint(ctx context.Context, id int64, hint string) error 
 // ListKeys возвращает все ключи без секретов.
 func (s *Store) ListKeys(ctx context.Context) ([]Key, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at
+		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json
 		 FROM naparnik_keys ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -344,14 +372,10 @@ func (s *Store) ListKeys(ctx context.Context) ([]Key, error) {
 	defer rows.Close()
 	var out []Key
 	for rows.Next() {
-		var k Key
-		var created int64
-		var disabled int
-		if err := rows.Scan(&k.ID, &k.Name, &k.KeyHint, &k.TariffLabel, &k.Status, &k.StatusText, &disabled, &created); err != nil {
+		k, err := scanKey(rows)
+		if err != nil {
 			return nil, err
 		}
-		k.Disabled = disabled != 0
-		k.CreatedAt = time.Unix(created, 0)
 		out = append(out, k)
 	}
 	return out, rows.Err()
@@ -359,13 +383,17 @@ func (s *Store) ListKeys(ctx context.Context) ([]Key, error) {
 
 // GetKey возвращает ключ по id.
 func (s *Store) GetKey(ctx context.Context, id int64) (Key, error) {
+	return scanKey(s.db.QueryRowContext(ctx,
+		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json
+		 FROM naparnik_keys WHERE id=?`, id))
+}
+
+func scanKey(row interface{ Scan(...any) error }) (Key, error) {
 	var k Key
 	var created int64
 	var disabled int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at
-		 FROM naparnik_keys WHERE id=?`, id).
-		Scan(&k.ID, &k.Name, &k.KeyHint, &k.TariffLabel, &k.Status, &k.StatusText, &disabled, &created)
+	var rules []byte
+	err := row.Scan(&k.ID, &k.Name, &k.KeyHint, &k.TariffLabel, &k.Status, &k.StatusText, &disabled, &created, &rules)
 	if errors.Is(err, sql.ErrNoRows) {
 		return k, ErrNotFound
 	}
@@ -374,7 +402,7 @@ func (s *Store) GetKey(ctx context.Context, id int64) (Key, error) {
 	}
 	k.Disabled = disabled != 0
 	k.CreatedAt = time.Unix(created, 0)
-	return k, nil
+	return k, json.Unmarshal(rules, &k.ServerToolRules)
 }
 
 // KeySecret возвращает шифротекст секрета ключа.
@@ -393,10 +421,31 @@ func (s *Store) UpdateKeyStatus(ctx context.Context, id int64, status, text stri
 	return err
 }
 
-// UpdateKeyMeta меняет название, ярлык тарифа и признак отключения.
-func (s *Store) UpdateKeyMeta(ctx context.Context, id int64, name, tariff string, disabled bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE naparnik_keys SET name=?, tariff_label=?, disabled=? WHERE id=?`,
-		name, tariff, boolInt(disabled), id)
+type KeyUpdate struct {
+	Name, TariffLabel string
+	Disabled          bool
+	ServerToolRules   config.ServerToolRules
+	Secret            []byte
+	Hint              string
+}
+
+// UpdateKey сохраняет настройки ключа атомарно, включая возможную замену секрета.
+func (s *Store) UpdateKey(ctx context.Context, id int64, update KeyUpdate) error {
+	var encodedRules, secret, hint any
+	if update.ServerToolRules != nil {
+		data, err := json.Marshal(update.ServerToolRules)
+		if err != nil {
+			return err
+		}
+		encodedRules = string(data)
+	}
+	if len(update.Secret) != 0 {
+		secret, hint = update.Secret, update.Hint
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE naparnik_keys SET name=?, tariff_label=?, disabled=?,
+		tool_rules_json=COALESCE(?,tool_rules_json), key_enc=COALESCE(?,key_enc), key_hint=COALESCE(?,key_hint),
+		status=CASE WHEN ? THEN 'unknown' ELSE status END, status_text=CASE WHEN ? THEN '' ELSE status_text END WHERE id=?`,
+		update.Name, update.TariffLabel, boolInt(update.Disabled), encodedRules, secret, hint, secret != nil, secret != nil, id)
 	return err
 }
 
@@ -529,12 +578,16 @@ func (s *Store) RotateToken(ctx context.Context, id int64, hash, prefix, enc str
 
 // GetSession читает привязку сессии.
 func (s *Store) GetSession(ctx context.Context, tokenID int64, protocol, sessionID string) (Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx,
+		`SELECT token_id, protocol, session_id, conversation, parent, tools_json, pending_json, fingerprint, created_at, updated_at, context_json
+		 FROM sessions WHERE token_id=? AND protocol=? AND session_id=?`, tokenID, protocol, sessionID))
+}
+
+func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var ss Session
 	var created, updated int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT token_id, protocol, session_id, conversation, parent, tools_json, pending_json, fingerprint, created_at, updated_at
-		 FROM sessions WHERE token_id=? AND protocol=? AND session_id=?`, tokenID, protocol, sessionID).
-		Scan(&ss.TokenID, &ss.Protocol, &ss.SessionID, &ss.Conversation, &ss.Parent, &ss.ToolsJSON, &ss.PendingJSON, &ss.Fingerprint, &created, &updated)
+	var snapshot []byte
+	err := row.Scan(&ss.TokenID, &ss.Protocol, &ss.SessionID, &ss.Conversation, &ss.Parent, &ss.ToolsJSON, &ss.PendingJSON, &ss.Fingerprint, &created, &updated, &snapshot)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ss, ErrNotFound
 	}
@@ -543,19 +596,24 @@ func (s *Store) GetSession(ctx context.Context, tokenID int64, protocol, session
 	}
 	ss.CreatedAt = time.Unix(created, 0)
 	ss.UpdatedAt = time.Unix(updated, 0)
-	return ss, nil
+	return ss, json.Unmarshal(snapshot, &ss.BranchContext)
 }
 
 // SaveSession создаёт или обновляет привязку.
 func (s *Store) SaveSession(ctx context.Context, ss Session) error {
 	now := time.Now().Unix()
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions(token_id, protocol, session_id, conversation, parent, tools_json, pending_json, fingerprint, created_at, updated_at)
-	 VALUES(?,?,?,?,?,?,?,?,?,?)
+	snapshot, err := json.Marshal(ss.BranchContext)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO sessions(token_id, protocol, session_id, conversation, parent, tools_json, pending_json, fingerprint, created_at, updated_at, context_json)
+	 VALUES(?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(token_id, protocol, session_id) DO UPDATE SET
 		   conversation=excluded.conversation, parent=excluded.parent,
-	   tools_json=excluded.tools_json, pending_json=excluded.pending_json, fingerprint=excluded.fingerprint, updated_at=excluded.updated_at`,
-		ss.TokenID, ss.Protocol, ss.SessionID, ss.Conversation, ss.Parent, ss.ToolsJSON, ss.PendingJSON, ss.Fingerprint, now, now)
+	   tools_json=excluded.tools_json, pending_json=excluded.pending_json, fingerprint=excluded.fingerprint,
+	   updated_at=excluded.updated_at, context_json=excluded.context_json`,
+		ss.TokenID, ss.Protocol, ss.SessionID, ss.Conversation, ss.Parent, ss.ToolsJSON, ss.PendingJSON, ss.Fingerprint, now, now, string(snapshot))
 	return err
 }
 
@@ -707,7 +765,7 @@ func (s *Store) ListSessions(ctx context.Context, limit int) ([]Session, error) 
 		limit = 100
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT token_id, protocol, session_id, conversation, parent, '', fingerprint, created_at, updated_at
+		`SELECT token_id, protocol, session_id, conversation, parent, '', '', fingerprint, created_at, updated_at, context_json
 		 FROM sessions ORDER BY updated_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -715,14 +773,10 @@ func (s *Store) ListSessions(ctx context.Context, limit int) ([]Session, error) 
 	defer rows.Close()
 	var out []Session
 	for rows.Next() {
-		var ss Session
-		var created, updated int64
-		if err := rows.Scan(&ss.TokenID, &ss.Protocol, &ss.SessionID, &ss.Conversation, &ss.Parent, &ss.ToolsJSON,
-			&ss.Fingerprint, &created, &updated); err != nil {
+		ss, err := scanSession(rows)
+		if err != nil {
 			return nil, err
 		}
-		ss.CreatedAt = time.Unix(created, 0)
-		ss.UpdatedAt = time.Unix(updated, 0)
 		out = append(out, ss)
 	}
 	return out, rows.Err()
@@ -833,13 +887,27 @@ func (s *Store) LogRequest(ctx context.Context, e LogEntry) error {
 		}
 		trace = string(encoded)
 	}
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO request_log(ts, token_id, key_id, protocol, model, status, error_type,
+	const insert = `INSERT INTO request_log(ts, token_id, key_id, protocol, model, status, error_type,
 		 prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, prompt, trace_json)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.TS.Unix(), e.TokenID, e.KeyID, e.Protocol, e.Model, e.Status, e.ErrorType,
-		e.PromptTokens, e.CompTokens, e.CachedTokens, e.LatencyMS, boolInt(e.Stream), cutRunes(e.Prompt, promptLimit), trace)
-	return err
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	args := []any{e.TS.Unix(), e.TokenID, e.KeyID, e.Protocol, e.Model, e.Status, e.ErrorType,
+		e.PromptTokens, e.CompTokens, e.CachedTokens, e.LatencyMS, boolInt(e.Stream), cutRunes(e.Prompt, promptLimit), trace}
+	if e.Trace == nil || len(e.Trace.ServerToolStats) == 0 {
+		_, err := s.db.ExecContext(ctx, insert, args...)
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, insert, args...); err != nil {
+		return err
+	}
+	if err := updateServerToolDaily(ctx, tx, e.Trace.ServerToolStats); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // promptLimit — сколько символов вопроса храним в журнале.

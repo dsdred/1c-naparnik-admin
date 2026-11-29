@@ -2,19 +2,23 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
+
+	"naparnikadmin/internal/config"
 )
 
 // TransferKey — ключ Напарника для импорта. Секрет уже зашифрован мастер-ключом
 // целевого экземпляра: пакет переноса не знает, каким ключом шифровать здесь.
 type TransferKey struct {
-	Name        string
-	Hint        string
-	Enc         []byte
-	TariffLabel string
-	Disabled    bool
+	ServerToolRules config.ServerToolRules
+	Name            string
+	Hint            string
+	Enc             []byte
+	TariffLabel     string
+	Disabled        bool
 }
 
 // TransferToken — токен для импорта. Hash и шифртекст значения готовы заранее,
@@ -58,10 +62,14 @@ func (s *Store) ReplaceAll(ctx context.Context, keys []TransferKey, tokens []Tra
 		if _, dup := ids[k.Name]; dup {
 			return fmt.Errorf("ключ %q встречается дважды", k.Name)
 		}
+		rules, err := json.Marshal(k.ServerToolRules)
+		if err != nil {
+			return fmt.Errorf("ключ %q: %w", k.Name, err)
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO naparnik_keys(name, key_enc, key_hint, tariff_label, status, status_text, disabled, created_at)
-			 VALUES(?,?,?,?, 'unknown', '', ?, ?)`,
-			k.Name, k.Enc, k.Hint, k.TariffLabel, boolInt(k.Disabled), now)
+			`INSERT INTO naparnik_keys(name, key_enc, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json)
+			 VALUES(?,?,?,?, 'unknown', '', ?, ?, ?)`,
+			k.Name, k.Enc, k.Hint, k.TariffLabel, boolInt(k.Disabled), now, string(rules))
 		if err != nil {
 			return fmt.Errorf("ключ %q: %w", k.Name, err)
 		}
