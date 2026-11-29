@@ -108,9 +108,11 @@ type Input struct {
 	Key       string
 	Protocol  string
 	SessionID string
-	Turns     []Turn
-	Tools     []Tool
-	Trace     *store.RequestTrace
+	// SessionScope separates auxiliary requests from the main client session.
+	SessionScope string
+	Turns        []Turn
+	Tools        []Tool
+	Trace        *store.RequestTrace
 
 	// OnText вызывается на каждое подтверждённое сообщение ассистента: финальный
 	// пакет, а не черновик. Черновики Напарник вправе отфильтровать или переписать.
@@ -266,6 +268,10 @@ func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error
 	}
 
 	sessionKey, sticky := resolveSessionKey(in.SessionID, in.Turns)
+	if in.SessionScope != "" {
+		sum := sha256.Sum256([]byte(in.SessionScope + "\x00" + sessionKey))
+		sessionKey = "aux:" + hex.EncodeToString(sum[:])
+	}
 
 	var queueStart time.Time
 	onWait := func() {

@@ -25,7 +25,7 @@ func TestConnectionCheckUsesOnlyBudgetAndDoesNotTouchToken(t *testing.T) {
 	}
 	defer port.Close()
 	var budgetCalls atomic.Int64
-	var deny atomic.Bool
+	var upstreamStatus atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/budget" || r.Header.Get("Authorization") != "Bearer upstream-fixture" {
 			t.Errorf("unexpected probe method, endpoint or authentication: %s %s", r.Method, r.URL.Path)
@@ -33,8 +33,8 @@ func TestConnectionCheckUsesOnlyBudgetAndDoesNotTouchToken(t *testing.T) {
 			return
 		}
 		budgetCalls.Add(1)
-		if deny.Load() {
-			w.WriteHeader(http.StatusUnauthorized)
+		if status := upstreamStatus.Load(); status != 0 {
+			w.WriteHeader(int(status))
 			io.WriteString(w, `{"error":"upstream-fixture","error_type":"token_not_found"}`)
 			return
 		}
@@ -76,10 +76,12 @@ func TestConnectionCheckUsesOnlyBudgetAndDoesNotTouchToken(t *testing.T) {
 	if w := settingsRequest(admin, http.MethodPost, route, body("responses", address), nil); w.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous check: %d", w.Code)
 	}
-	check := func(protocol, addr string, want [3]string, calls int64) {
+	check := func(protocol, addr string, want [3]string, calls int64, detail string) {
 		t.Helper()
 		w := settingsRequest(admin, http.MethodPost, route, body(protocol, addr), cookie)
-		var response struct{ Checks []struct{ Status string } }
+		var response struct {
+			Checks []struct{ Status, Detail string }
+		}
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Checks) != 3 {
 			t.Fatalf("diagnostics: HTTP %d %s", w.Code, w.Body)
 		}
@@ -88,6 +90,9 @@ func TestConnectionCheckUsesOnlyBudgetAndDoesNotTouchToken(t *testing.T) {
 				t.Fatalf("stage %d: got %s, want %s", i, stage.Status, want[i])
 			}
 		}
+		if got := response.Checks[2].Detail; got != detail {
+			t.Fatalf("upstream detail: got %q, want %q", got, detail)
+		}
 		if strings.Contains(w.Body.String(), plain) || strings.Contains(w.Body.String(), "upstream-fixture") {
 			t.Fatal("diagnostics disclosed credentials")
 		}
@@ -95,15 +100,17 @@ func TestConnectionCheckUsesOnlyBudgetAndDoesNotTouchToken(t *testing.T) {
 			t.Fatalf("budget requests: %d, want %d", got, calls)
 		}
 	}
-	check("openai", address, [3]string{"ok", "error", "skip"}, 0)
-	check("responses", address, [3]string{"ok", "ok", "ok"}, 1)
-	deny.Store(true)
-	check("responses", address, [3]string{"ok", "ok", "error"}, 2)
-	check("openai", "127.0.0.1:1", [3]string{"error", "error", "skip"}, 2)
+	check("openai", address, [3]string{"ok", "error", "skip"}, 0, "")
+	check("responses", address, [3]string{"ok", "ok", "ok"}, 1, "")
+	upstreamStatus.Store(http.StatusUnauthorized)
+	check("responses", address, [3]string{"ok", "ok", "error"}, 2, "GET /budget · HTTP 401")
+	upstreamStatus.Store(http.StatusServiceUnavailable)
+	check("responses", address, [3]string{"ok", "ok", "error"}, 3, "GET /budget · HTTP 503")
+	check("openai", "127.0.0.1:1", [3]string{"error", "error", "skip"}, 3, "")
 	if err := port.Close(); err != nil {
 		t.Fatal(err)
 	}
-	check("openai", address, [3]string{"error", "error", "skip"}, 2)
+	check("openai", address, [3]string{"error", "error", "skip"}, 3, "")
 	tok, err := a.Store.ResolveToken(ctx, secrets.HashToken(plain))
 	if err != nil || tok.LastUsedAt != nil {
 		t.Fatalf("diagnostic request changed last use: %v, err %v", tok.LastUsedAt, err)

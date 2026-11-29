@@ -20,10 +20,12 @@ func TestRecoverAcceptedTurnAfterSSEEnds(t *testing.T) {
 	for _, test := range []struct {
 		name, role string
 		appendUser bool
+		ignored    bool
 	}{
-		{"retry user message", RoleUser, false},
-		{"retry tool result", RoleTool, false},
-		{"continue with new message", RoleUser, true},
+		{"retry user message", RoleUser, false, false},
+		{"retry tool result", RoleTool, false, false},
+		{"continue with new message", RoleUser, true, false},
+		{"continue after ignored tool result", RoleTool, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			role := test.role
@@ -47,7 +49,11 @@ func TestRecoverAcceptedTurnAfterSSEEnds(t *testing.T) {
 						testSSE(t, w, naparnik.Packet{UUID: "tool-branch", Role: RoleAssistant, Finished: true, Content: &firstReply})
 						return
 					}
-					if test.appendUser && count == 2 {
+					followUpPost := int64(2)
+					if role == RoleTool {
+						followUpPost++
+					}
+					if test.appendUser && count == followUpPost {
 						var request naparnik.MessageRequest
 						if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.ParentUUID == nil ||
 							*request.ParentUUID != "saved-reply" || request.Content != "follow up" {
@@ -61,7 +67,11 @@ func TestRecoverAcceptedTurnAfterSSEEnds(t *testing.T) {
 				case "/conversations/dialog":
 					var content any = "question"
 					if role == RoleTool {
-						content = result
+						saved := result
+						if test.ignored {
+							saved.Status = "ignored"
+						}
+						content = saved
 					}
 					messages := []map[string]any{{"uuid": accepted, "role": role, "content": content}}
 					if reads.Add(1) > 1 {

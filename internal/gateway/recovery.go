@@ -198,9 +198,11 @@ walk:
 			}
 		case RoleTool:
 			var result naparnik.ToolResult
-			if len(packets) > 0 || json.Unmarshal(current.Content, &result) != nil || result.Status == "ignored" {
+			if len(packets) > 0 || json.Unmarshal(current.Content, &result) != nil {
 				return nil
 			}
+			// An ignored result is still part of the confirmed branch. The caller
+			// requires a subsequent assistant reply before resuming that branch.
 			if alreadySeen, expected := toolIDs[result.ToolCallID]; !expected || alreadySeen {
 				return nil
 			}

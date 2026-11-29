@@ -426,32 +426,44 @@ async function boot() {
 
 function renderSetup() {
   app.innerHTML = `
-    <div class="login card">
+    <div class="login card setup-card">
       <div class="login-head">
         <div class="login-logo">${LOGO}</div>
         <div class="login-title">Напарник</div>
         <div class="login-sub">Админка шлюза</div>
       </div>
       <h1>Первый запуск</h1>
-      <p class="muted small">Задайте пароль администратора. Он хранится в виде хеша argon2id.</p>
-      <div class="grid">
-        <input id="pw" type="password" placeholder="Пароль (не короче 6 символов)">
-        <input id="pw2" type="password" placeholder="Повторите пароль">
-        ${iconBtn('logIn', 'Сохранить и войти', 'setupPassword()', 'primary')}
-        <div class="error" id="err"></div>
-      </div>
+      <p class="muted small" id="setup-help">Задайте пароль администратора длиной не менее 6 символов.</p>
+      <form class="grid setup-form" method="post" onsubmit="event.preventDefault(); setupPassword(this)">
+        <label>Пароль<input id="pw" type="password" autocomplete="new-password" aria-describedby="setup-help" required></label>
+        <label>Повторите пароль<input id="pw2" type="password" autocomplete="new-password" required></label>
+        <div class="error" id="err" role="alert"></div>
+        <button type="submit" class="btn primary login-submit">Сохранить и войти</button>
+      </form>
     </div>`;
 }
 
-async function setupPassword() {
-  const pw = document.getElementById('pw').value;
-  const pw2 = document.getElementById('pw2').value;
-  const err = document.getElementById('err');
-  if (pw !== pw2) { err.textContent = 'Пароли не совпадают'; return; }
+async function setupPassword(form) {
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
+  const pw = form.querySelector('#pw').value;
+  const confirmation = form.querySelector('#pw2');
+  const err = form.querySelector('#err');
+  if (pw !== confirmation.value) {
+    err.textContent = 'Пароли не совпадают';
+    confirmation.focus();
+    return;
+  }
+  err.textContent = '';
+  submit.disabled = true;
   try {
     await api('/api/password', { method: 'POST', body: { password: pw } });
     await boot();
-  } catch (e) { err.textContent = e.message; }
+  } catch (e) {
+    err.textContent = e.message;
+  } finally {
+    submit.disabled = false;
+  }
 }
 
 function renderLogin() {
@@ -675,6 +687,7 @@ async function renderKeys(main, revision) {
     </header>
     <section class="card console-panel console-entry" id="console-add-key" ${keys.length ? 'hidden' : ''}>
       <div class="row card-head"><h2>Новый ключ</h2></div>
+      ${keyUsageNote()}
       <div class="console-form-grid">
         <label>Название<input id="kname" placeholder="Например, «Отдел разработки»"></label>
         <label>Ключ<input id="kkey" type="password" autocomplete="off" placeholder="Ключ из code.1c.ai"></label>
@@ -766,6 +779,10 @@ function streamIcon(mode) {
   return `<span title="как в настройках шлюза">${iconSvg('auto')}</span>`;
 }
 
+function keyUsageNote() {
+  return `<p class="key-usage-note muted small">Используйте ключ, выданный вам или вашей организации в рамках тарифа. Шлюз отправляет запросы, включая фрагменты кода, в API Напарника. <a href="https://code.1c.ai/user_agreement/" target="_blank" rel="noopener noreferrer">Пользовательское соглашение 1С</a></p>`;
+}
+
 async function addKey() {
   const name = document.getElementById('kname').value.trim();
   const key = document.getElementById('kkey').value.trim();
@@ -830,6 +847,7 @@ async function openKeyEdit(id) {
             <span class="switch-label">${k.disabled ? 'Выключен' : 'Включён'}</span>
           </label>
         </div>
+        ${keyUsageNote()}
         <label for="e_key">Ключ Напарника</label>
         <div class="dialog-field-actions">
           <input id="e_key" class="mono" value="${esc(k.key_hint)}" autocomplete="off" spellcheck="false" readonly>
@@ -2815,7 +2833,8 @@ async function checkConnect(button) {
     result.innerHTML = `<ul class="connect-check-list">${checks.map((check) => {
       const [style, label] = statuses[check.status] || statuses.skip;
       return `<li><div class="row"><strong>${esc(labels[check.stage] || check.stage)}</strong><span class="badge ${style}">${label}</span></div>
-        <p class="muted small">${esc(check.message)}</p></li>`;
+        <p class="muted small">${esc(check.message)}</p>
+        ${check.detail ? `<details class="connect-check-detail small"><summary>Подробнее</summary><p class="muted">${esc(check.detail)}</p></details>` : ''}</li>`;
     }).join('')}</ul>
       ${command ? `<p class="muted small">Для проверки сети и HTTPS запустите команду на компьютере с IDE. В Windows PowerShell используйте <code>curl.exe</code>.</p>
       <div class="row connect-check-command"><code>${esc(command)}</code>

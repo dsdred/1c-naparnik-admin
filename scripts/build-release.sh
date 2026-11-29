@@ -77,7 +77,7 @@ tar_file() {
 echo "naparnik-admin $VERSION ($COMMIT), сборка $DATE"
 echo
 
-archives=()
+artifacts=()
 while read -r goos goarch name; do
     [ -z "$goos" ] && continue
     platform=$goos
@@ -102,7 +102,12 @@ while read -r goos goarch name; do
     [[ -z $service ]] || cp "deploy/$service" "$stage/"
 
     case "$goos" in
-        windows) archive="$stage.zip"; zip_file "$stage" "$archive" ;;
+        windows)
+            archive="$stage.zip"
+            zip_file "$stage" "$archive"
+            cp -- "$stage/$bin" "$stage.exe"
+            artifacts+=("$(basename -- "$stage.exe")")
+            ;;
         *) archive="$stage.tar.gz"; tar_file "$stage" "$archive" "$bin" ;;
     esac
 
@@ -111,17 +116,17 @@ while read -r goos goarch name; do
     rmdir -- "$stage/docs"
     [[ -z $service ]] || rm -- "$stage/$service"
     rmdir -- "$stage"
-    archives+=("$(basename -- "$archive")")
+    artifacts+=("$(basename -- "$archive")")
     printf '  %-28s %s\n' "$goos/$goarch" "$(basename -- "$archive")"
 done <<< "$TARGETS"
 
-# Контрольные суммы: по ним проверяют скачанный архив перед запуском.
+# Контрольные суммы архивов и отдельных бинарников.
 (
     cd -- "$OUT"
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum -- "${archives[@]}"
+        sha256sum -- "${artifacts[@]}"
     else
-        shasum -a 256 -- "${archives[@]}"
+        shasum -a 256 -- "${artifacts[@]}"
     fi
 ) > "$OUT/SHA256SUMS"
 

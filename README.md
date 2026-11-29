@@ -67,10 +67,10 @@ cp config.example.yaml config.yaml
 
 ### Docker Compose
 
-Чтобы собрать локальный образ из исходников релиза 1.9.0:
+Чтобы собрать локальный образ из исходников релиза 1.9.1:
 
 ```bash
-git clone --branch v1.9.0 https://github.com/dsdred/1c-naparnik-admin.git
+git clone --branch v1.9.1 https://github.com/dsdred/1c-naparnik-admin.git
 cd 1c-naparnik-admin
 docker compose -f compose.example.yaml build
 docker compose -f compose.example.yaml up -d
@@ -336,8 +336,9 @@ make icon    # иконка и версия в EXE (нужен go-winres)
 Структура: `cmd/` — CLI, `internal/naparnik` — клиент API Напарника, `internal/gateway` — сессии и маршрутизация инструментов, `internal/protocol/*` — адаптеры протоколов, `internal/monitor` — бюджеты и статистика, `internal/admin` + `internal/web` — админка (SPA и статика в `internal/web/assets`), `branding/` — исходники фирменного стиля: логотипы, иконки, баннер для GitHub.
 
 Для сборки архивов Windows, Linux и macOS запустите
-`VERSION=1.9.0 bash scripts/build-release.sh` с нужной версией. Архивы и файл
-`SHA256SUMS` попадут в новый каталог `dist/`. Другой новый каталог можно
+`VERSION=1.9.1 bash scripts/build-release.sh` с нужной версией. Архивы,
+отдельные Windows `.exe` и общий файл `SHA256SUMS` попадут в новый каталог
+`dist/`. Другой новый каталог можно
 указать через `OUT`. В архивы Linux и macOS входят шаблоны служб из `deploy/`.
 
 ## Лицензия

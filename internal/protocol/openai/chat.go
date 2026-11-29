@@ -98,6 +98,9 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		Turns:     turns,
 		Tools:     tools,
 	}
+	if source := strings.TrimSpace(r.Header.Get("X-ZCode-Query-Source")); source != "" && source != "main_turn" {
+		input.SessionScope = "zcode:" + source
+	}
 
 	if !req.Stream {
 		reply, err := h.Engine.Execute(r.Context(), input)

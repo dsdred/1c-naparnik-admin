@@ -2,7 +2,9 @@ package admin
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"naparnikadmin/internal/config"
 	"naparnikadmin/internal/gateway"
 	"naparnikadmin/internal/httpx"
+	"naparnikadmin/internal/naparnik"
 	"naparnikadmin/internal/store"
 )
 
@@ -17,6 +20,7 @@ type connectionCheck struct {
 	Stage   string `json:"stage"`
 	Status  string `json:"status"`
 	Message string `json:"message"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 func (s *Server) checkConnection(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +46,7 @@ func (s *Server) checkConnection(w http.ResponseWriter, r *http.Request) {
 	if principal != nil && s.Upstream != nil {
 		checks = append(checks, s.checkConnectionUpstream(r.Context(), principal.Key))
 	} else {
-		checks = append(checks, connectionCheck{"upstream", "skip", "Для проверки нужен действующий токен и ключ."})
+		checks = append(checks, connectionCheck{Stage: "upstream", Status: "skip", Message: "Для проверки нужен действующий токен и ключ."})
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, map[string]any{"checks": checks})
@@ -56,7 +60,7 @@ func checkListener(ctx context.Context, listeners []config.Listener, address str
 		}
 		host, port, err := net.SplitHostPort(l.Addr)
 		if err != nil {
-			return connectionCheck{"listener", "error", "Некорректный адрес слушателя."}
+			return connectionCheck{Stage: "listener", Status: "error", Message: "Некорректный адрес слушателя."}
 		}
 		switch host {
 		case "", "0.0.0.0":
@@ -67,45 +71,45 @@ func checkListener(ctx context.Context, listeners []config.Listener, address str
 		dialer := net.Dialer{Timeout: 2 * time.Second}
 		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, port))
 		if err != nil {
-			return connectionCheck{"listener", "error", "Сервер не смог подключиться к порту шлюза."}
+			return connectionCheck{Stage: "listener", Status: "error", Message: "Сервер не смог подключиться к порту шлюза."}
 		}
 		_ = conn.Close()
-		return connectionCheck{"listener", "ok", "Порт шлюза принимает соединения с сервера."}
+		return connectionCheck{Stage: "listener", Status: "ok", Message: "Порт шлюза принимает соединения с сервера."}
 	}
-	return connectionCheck{"listener", "error", "Включённый слушатель шлюза с этим адресом не найден."}
+	return connectionCheck{Stage: "listener", Status: "error", Message: "Включённый слушатель шлюза с этим адресом не найден."}
 }
 
 func (s *Server) checkConnectionToken(ctx context.Context, id int64, protocol string) (connectionCheck, *gateway.Principal) {
 	enc, err := s.Store.TokenSecret(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return connectionCheck{"token", "error", "Токен больше не существует."}, nil
+		return connectionCheck{Stage: "token", Status: "error", Message: "Токен больше не существует."}, nil
 	}
 	if err != nil {
-		return connectionCheck{"token", "error", "Не удалось прочитать токен."}, nil
+		return connectionCheck{Stage: "token", Status: "error", Message: "Не удалось прочитать токен."}, nil
 	}
 	if enc == "" {
-		return connectionCheck{"token", "warning", "Значение старого токена не сохранено. Для проверки в мастере выпустите новый токен."}, nil
+		return connectionCheck{Stage: "token", Status: "warning", Message: "Значение старого токена не сохранено. Для проверки в мастере выпустите новый токен."}, nil
 	}
 	plain, err := s.Cipher.Decrypt([]byte(enc))
 	if err != nil {
-		return connectionCheck{"token", "error", "Не удалось расшифровать токен."}, nil
+		return connectionCheck{Stage: "token", Status: "error", Message: "Не удалось расшифровать токен."}, nil
 	}
 	auth := gateway.Auth{Store: s.Store, Cipher: s.Cipher}
 	principal, err := auth.Check(ctx, plain, protocol)
 	if err != nil {
 		switch gateway.FromError(err).Code {
 		case "protocol_not_allowed":
-			return connectionCheck{"token", "error", "Токен ограничен другим протоколом. Выберите совместимый токен."}, nil
+			return connectionCheck{Stage: "token", Status: "error", Message: "Токен ограничен другим протоколом. Выберите совместимый токен."}, nil
 		case "no_active_tariff":
-			return connectionCheck{"token", "error", "Привязанный ключ отключён в админке."}, nil
+			return connectionCheck{Stage: "token", Status: "error", Message: "Привязанный ключ отключён в админке."}, nil
 		default:
-			return connectionCheck{"token", "error", "Токен недействителен или привязанный ключ недоступен."}, nil
+			return connectionCheck{Stage: "token", Status: "error", Message: "Токен недействителен или привязанный ключ недоступен."}, nil
 		}
 	}
 	if principal.Token.ID != id {
-		return connectionCheck{"token", "error", "Сохранённое значение не соответствует выбранному токену."}, nil
+		return connectionCheck{Stage: "token", Status: "error", Message: "Сохранённое значение не соответствует выбранному токену."}, nil
 	}
-	return connectionCheck{"token", "ok", "Токен подходит для выбранного протокола. Привязанный ключ включён."}, principal
+	return connectionCheck{Stage: "token", Status: "ok", Message: "Токен подходит для выбранного протокола. Привязанный ключ включён."}, principal
 }
 
 func (s *Server) checkConnectionUpstream(ctx context.Context, key string) connectionCheck {
@@ -113,19 +117,46 @@ func (s *Server) checkConnectionUpstream(ctx context.Context, key string) connec
 	defer cancel()
 	budget, err := s.Upstream.Budget(ctx, key)
 	if err != nil {
+		check := connectionCheck{Stage: "upstream", Status: "error", Detail: budgetErrorDetail(err)}
 		switch gateway.FromError(err).Status {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return connectionCheck{"upstream", "error", "API Напарника отклонил ключ или доступ к нему."}
+			check.Message = "API Напарника отклонил ключ или доступ к нему."
 		case http.StatusPaymentRequired:
-			return connectionCheck{"upstream", "warning", "API Напарника сообщает об исчерпанном лимите или неактивном тарифе."}
+			check.Status = "warning"
+			check.Message = "API Напарника сообщает об исчерпанном лимите или неактивном тарифе."
 		case http.StatusTooManyRequests:
-			return connectionCheck{"upstream", "warning", "API Напарника ограничил частоту обращений. Повторите позже."}
+			check.Status = "warning"
+			check.Message = "API Напарника ограничил частоту обращений. Повторите позже."
 		default:
-			return connectionCheck{"upstream", "error", "Не удалось получить бюджет от API Напарника."}
+			check.Message = "Не удалось получить бюджет от API Напарника."
 		}
+		return check
 	}
 	if budget.Limits.Sliding5h.UsedPercent >= 100 || budget.Limits.Weekly.UsedPercent >= 100 {
-		return connectionCheck{"upstream", "warning", "API доступен, одно из окон лимита исчерпано."}
+		return connectionCheck{Stage: "upstream", Status: "warning", Message: "API доступен, одно из окон лимита исчерпано."}
 	}
-	return connectionCheck{"upstream", "ok", "API Напарника ответил на запрос бюджета."}
+	return connectionCheck{Stage: "upstream", Status: "ok", Message: "API Напарника ответил на запрос бюджета."}
+}
+
+// Never expose upstream response bodies, URLs, or text from transport errors.
+func budgetErrorDetail(err error) string {
+	var fault *naparnik.Fault
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var op *net.OpError
+	var timeout net.Error
+	switch {
+	case errors.As(err, &fault):
+		return fmt.Sprintf("GET /budget · HTTP %d", fault.Status)
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+		return "GET /budget · истекло время ожидания ответа."
+	case errors.As(err, &dns):
+		return "GET /budget · имя сервера не разрешается через DNS."
+	case errors.As(err, &cert):
+		return "GET /budget · не удалось проверить сертификат HTTPS."
+	case errors.As(err, &op):
+		return "GET /budget · ошибка сетевого соединения."
+	default:
+		return "GET /budget · запрос завершился ошибкой до получения корректного ответа."
+	}
 }

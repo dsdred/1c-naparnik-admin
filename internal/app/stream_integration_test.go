@@ -98,6 +98,48 @@ func request(h http.Handler, method, path, body, expectedToken, session string) 
 	return w
 }
 
+func TestZCodeAuxiliaryRequestsLeaveMainRecoveryIntact(t *testing.T) {
+	f := newFixture(t, "final", finished)
+	post := func(source string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(chat))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("X-Session-Id", "zcode-chat")
+		if source != "" {
+			r.Header.Set("X-ZCode-Query-Source", source)
+		}
+		w := httptest.NewRecorder()
+		f.gateway.ServeHTTP(w, r)
+		return w
+	}
+	if w := post("main_turn"); w.Code != http.StatusOK {
+		t.Fatalf("main request: HTTP %d %s", w.Code, w.Body)
+	}
+	sessions, err := f.store.ListSessions(t.Context(), 10)
+	if err != nil || len(sessions) != 1 || sessions[0].SessionID != "zcode-chat" {
+		t.Fatalf("main session: %+v, %v", sessions, err)
+	}
+	main := sessions[0]
+	main.PendingJSON = `{"request":"interrupted-turn"}`
+	if err := f.store.SaveSession(t.Context(), main); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"web_fetch_processing", "title_generation"} {
+		if w := post(source); w.Code != http.StatusOK {
+			t.Fatalf("auxiliary %s: HTTP %d %s", source, w.Code, w.Body)
+		}
+	}
+	if w := post(""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "recovery_pending") {
+		t.Fatalf("unmarked request bypassed main recovery: HTTP %d %s", w.Code, w.Body)
+	}
+	current, err := f.store.GetSession(t.Context(), main.TokenID, main.Protocol, main.SessionID)
+	if err != nil || current.Conversation != main.Conversation || current.Parent != main.Parent || current.PendingJSON != main.PendingJSON {
+		t.Fatalf("main binding changed: %+v, %v", current, err)
+	}
+	if got := f.conversations.Load(); got != 3 {
+		t.Fatalf("upstream conversations: got %d, want 3", got)
+	}
+}
+
 func TestSmokeAdapters(t *testing.T) {
 	for _, mode := range []string{"final", "deltas"} {
 		t.Run(mode, func(t *testing.T) {
