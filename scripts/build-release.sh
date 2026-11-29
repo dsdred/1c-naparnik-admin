@@ -90,8 +90,10 @@ while read -r goos goarch name; do
         go build -trimpath -ldflags "$LDFLAGS" -o "$stage/$bin" ./cmd/naparnik-admin
     chmod +x -- "$stage/$bin"
 
-    # В архиве — бинарник, пример конфигурации, README и unit для сервиса.
+    # В архиве — бинарник, пример конфигурации, документация и unit для сервиса.
     cp config.example.yaml README.md CHANGELOG.md LICENSE "$stage/"
+    mkdir -- "$stage/docs"
+    cp docs/ide-setup.md "$stage/docs/"
     service=
     case "$goos" in
         linux) service=naparnik-admin.service ;;
@@ -105,6 +107,8 @@ while read -r goos goarch name; do
     esac
 
     rm -- "$stage/$bin" "$stage/config.example.yaml" "$stage/README.md" "$stage/CHANGELOG.md" "$stage/LICENSE"
+    rm -- "$stage/docs/ide-setup.md"
+    rmdir -- "$stage/docs"
     [[ -z $service ]] || rm -- "$stage/$service"
     rmdir -- "$stage"
     archives+=("$(basename -- "$archive")")

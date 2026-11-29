@@ -510,8 +510,8 @@ const LOGO = `<span class="brand-logo" aria-hidden="true">
 </span>`;
 
 const VIEWS = [
-  { group: 'Мониторинг', items: [['overview', 'Обзор'], ['keys', 'Ключи'], ['tokens', 'Токены'], ['alerts', 'Уведомления']] },
-  { group: 'Активность', items: [['sessions', 'Сессии'], ['logs', 'Журнал']] },
+  { group: 'Доступ', items: [['keys', 'Ключи'], ['tokens', 'Токены']] },
+  { group: 'Мониторинг', items: [['overview', 'Обзор'], ['logs', 'Журнал'], ['sessions', 'Сессии'], ['alerts', 'Уведомления']] },
   { group: 'Система', items: [['listeners', 'Слушатели'], ['settings', 'Настройки'], ['connect', 'Подключение']] },
 ];
 
