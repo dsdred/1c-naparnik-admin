@@ -4,10 +4,42 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 )
+
+func AlertChannels() []string { return []string{"webhook", "telegram", "mattermost", "yandex"} }
+
+// AlertsForChannel defaults to budget notifications for older configurations.
+func (c *Config) AlertsForChannel(channel string) []string {
+	if rules, ok := c.AlertRules[channel]; ok {
+		return rules
+	}
+	return []string{"warn", "crit"}
+}
+
+func ValidateAlertRules(rules map[string][]string) error {
+	for channel, events := range rules {
+		if !slices.Contains(AlertChannels(), channel) {
+			return errors.New("неизвестный канал в правилах уведомлений")
+		}
+		seen := map[string]bool{}
+		for _, event := range events {
+			switch event {
+			case "warn", "crit", "key_error", "key_recovered":
+			default:
+				return errors.New("неизвестное событие в правилах уведомлений")
+			}
+			if seen[event] {
+				return errors.New("событие повторяется в правилах канала")
+			}
+			seen[event] = true
+		}
+	}
+	return nil
+}
 
 var (
 	telegramToken  = regexp.MustCompile(`^[0-9]{1,20}:[A-Za-z0-9_-]{1,128}$`)

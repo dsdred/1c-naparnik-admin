@@ -13,6 +13,8 @@ const state = {
   connectSel: { client: 'cline', tokenId: null, addr: null },
   connectSecrets: {},
   alertChannelId: 'telegram',
+  alertHistoryChannel: '',
+  alertHistoryPages: [0],
   view: 'overview',
   viewRevision: 0,
   keyID: null,
@@ -558,7 +560,7 @@ async function go(view) {
   const revision = ++state.viewRevision;
   closeNav();
   document.querySelectorAll('.nav button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.view === view);
+    b.classList.toggle('active', b.dataset.view === (view === 'alert-history' ? 'alerts' : view));
   });
   const main = document.getElementById('main');
   main.innerHTML = '<p class="muted">Загрузка…</p>';
@@ -569,6 +571,7 @@ async function go(view) {
     else if (view === 'sessions') await renderSessions(main, revision);
     else if (view === 'logs') await renderLogs(main, revision);
     else if (view === 'alerts') await renderAlerts(main, revision);
+    else if (view === 'alert-history') await renderAlertHistory(main, revision);
     else if (view === 'listeners') await renderListeners(main, revision);
     else if (view === 'settings') await renderSettings(main, revision);
     else if (view === 'connect') await renderConnect(main, revision);
@@ -2118,6 +2121,23 @@ function syncAlertStatus(card, channel, settings) {
   badge.classList.toggle('ok', configured);
 }
 
+const ALERT_EVENTS = {
+  warn: 'Предупреждение о расходе',
+  crit: 'Критический расход',
+  key_error: 'Ключ недоступен',
+  key_recovered: 'Доступ восстановлен',
+  test: 'Тестовое уведомление',
+};
+
+function alertRulesHTML(channel, settings) {
+  const rules = settings.alert_rules || {};
+  const enabled = Object.hasOwn(rules, channel.id) ? rules[channel.id] || [] : ['warn', 'crit'];
+  return `<fieldset class="alert-rules"><legend>Отправлять при событиях</legend>
+    ${Object.entries(ALERT_EVENTS).filter(([id]) => id !== 'test').map(([id, label]) =>
+      `<label class="inline-label"><input type="checkbox" data-alert-rule="${id}" ${enabled.includes(id) ? 'checked' : ''}>${label}</label>`).join('')}
+  </fieldset>`;
+}
+
 async function renderAlerts(main, revision) {
   const settings = await api('/api/settings');
   if (revision !== state.viewRevision) return;
@@ -2126,6 +2146,7 @@ async function renderAlerts(main, revision) {
       <h1>Уведомления ${infoBtn('Можно подключить несколько каналов. Тестовое сообщение использует текущие поля, а автоматические уведомления — сохранённые настройки.', 'Про каналы уведомлений')}</h1>
       <div class="row page-actions">
         <span id="alerts-dirty" class="muted small" role="status"></span>
+        <button type="button" class="btn ghost" onclick="openAlertHistory()">История доставки</button>
         <button type="button" class="btn primary" onclick="saveAlerts(this)">Сохранить</button>
       </div>
     </header>
@@ -2139,6 +2160,7 @@ async function renderAlerts(main, revision) {
         <div class="row"><h2 id="alert-${channel.id}">${channel.name}</h2><span class="spacer"></span><span class="badge" data-alert-status></span></div>
         ${channel.fields.map((field) => alertFieldHTML(field, settings)).join('')}
         <p class="muted small">${channel.help}</p>
+        ${alertRulesHTML(channel, settings)}
         <div class="row alert-channel-actions">
           <button type="button" class="btn ghost" onclick="testAlertChannel('${channel.id}', this)">Отправить тест</button>
           <span class="small" data-alert-result role="status"></span>
@@ -2177,8 +2199,18 @@ function readAlertField(field) {
   return field.secret && !input.readOnly && !value ? undefined : value;
 }
 
-function readAlertsForm(channels = ALERT_CHANNELS) {
+function readAlertFields(channels) {
   return Object.fromEntries(channels.flatMap((channel) => channel.fields.map((field) => [field.key, readAlertField(field)])));
+}
+
+function readAlertsForm() {
+  return {
+    ...readAlertFields(ALERT_CHANNELS),
+    alert_rules: Object.fromEntries(ALERT_CHANNELS.map(({ id }) => [
+      id,
+      [...document.querySelectorAll('#alert-panel-' + id + ' [data-alert-rule]:checked')].map((input) => input.dataset.alertRule),
+    ])),
+  };
 }
 
 function updateAlertsDirty() {
@@ -2188,7 +2220,7 @@ function updateAlertsDirty() {
 
 async function testAlertChannel(channel, button) {
   const status = button.parentElement.querySelector('[data-alert-result]');
-  const body = { channel, ...readAlertsForm(ALERT_CHANNELS.filter((item) => item.id === channel)) };
+  const body = { channel, ...readAlertFields(ALERT_CHANNELS.filter((item) => item.id === channel)) };
   button.disabled = true;
   status.textContent = 'Отправляем…';
   try {
@@ -2234,6 +2266,80 @@ async function saveAlerts(button) {
     if (state.viewRevision === revision) toast(err.message, true);
   } finally {
     button.disabled = false;
+  }
+}
+
+function openAlertHistory() {
+  state.alertHistoryPages = [0];
+  go('alert-history');
+}
+
+function filterAlertHistory(channel) {
+  state.alertHistoryChannel = channel;
+  openAlertHistory();
+}
+
+function pageAlertHistory(next) {
+  if (next) state.alertHistoryPages.push(next);
+  else state.alertHistoryPages.pop();
+  go('alert-history');
+}
+
+async function renderAlertHistory(main, revision) {
+  const params = new URLSearchParams({ before: state.alertHistoryPages.at(-1), channel: state.alertHistoryChannel });
+  const { attempts, next_before: nextBefore } = await api('/api/alerts/history?' + params);
+  if (revision !== state.viewRevision) return;
+  const statuses = {
+    sent: ['ok', 'Принято каналом'],
+    failed: ['crit', 'Ошибка'],
+    pending: ['', 'Отправляется'],
+    unknown: ['warn', 'Исход неизвестен'],
+  };
+  main.innerHTML = `
+    <header class="row page-heading">
+      <h1>История доставки</h1>
+      <button type="button" class="btn ghost" onclick="go('alerts')">Каналы и правила</button>
+    </header>
+    <section class="card console-panel">
+      <div class="row card-head">
+        <label class="inline-label">Канал <select onchange="filterAlertHistory(this.value)">
+          <option value="">Все каналы</option>
+          ${ALERT_CHANNELS.map(({id, name}) => `<option value="${id}" ${id === state.alertHistoryChannel ? 'selected' : ''}>${name}</option>`).join('')}
+        </select></label>
+        <span class="spacer"></span>
+        ${iconBtn('refresh', 'Обновить историю', "go('alert-history')")}
+      </div>
+      ${attempts.length ? `<ul class="alert-attempts">
+        ${attempts.map((attempt) => {
+          const [style, label] = statuses[attempt.status] || statuses.unknown;
+          const channel = ALERT_CHANNELS.find(({id}) => id === attempt.channel)?.name || attempt.channel;
+          const event = ALERT_EVENTS[attempt.event.level] || attempt.event.level;
+          const related = attempt.event.key_name || (attempt.event.key_id ? '#' + attempt.event.key_id : '');
+          return `<li class="alert-attempt">
+            <div class="row"><strong>${esc(event)}</strong><span class="badge ${style}">${label}</span></div>
+            <span class="muted small">${esc(channel)} · ${fmtDateTime(attempt.ts)}${related ? ' · ' + esc(related) : ''}${attempt.retry_of ? ' · повтор #' + attempt.retry_of : ''}</span>
+            ${attempt.error ? `<span class="small">${esc(attempt.error)}</span>` : ''}
+            ${attempt.retryable ? `<button type="button" class="btn ghost" onclick="retryAlertDelivery(${attempt.id}, this)">Повторить</button>` : ''}
+          </li>`;
+        }).join('')}
+      </ul>` : '<p class="muted small">Попыток доставки пока нет.</p>'}
+      ${state.alertHistoryPages.length > 1 || nextBefore ? `<div class="row alert-history-pages">
+        ${iconBtn('prev', 'Новые записи', 'pageAlertHistory(0)', '', state.alertHistoryPages.length < 2)}
+        ${iconBtn('next', 'Более старые записи', `pageAlertHistory(${nextBefore})`, '', !nextBefore)}
+      </div>` : ''}
+    </section>`;
+}
+
+async function retryAlertDelivery(id, button) {
+  button.disabled = true;
+  const revision = state.viewRevision;
+  try {
+    await api('/api/alerts/history/' + id + '/retry', { method: 'POST' });
+    toast('Канал принял уведомление');
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    if (state.viewRevision === revision) openAlertHistory();
   }
 }
 

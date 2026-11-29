@@ -20,17 +20,27 @@ type alertTransport func(*http.Request) (*http.Response, error)
 
 func (f alertTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func newAlertTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "alerts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
 func TestBudgetAlertsFanOutOnThresholdChanges(t *testing.T) {
 	cfg := config.Default()
 	cfg.AlertTelegramToken, cfg.AlertTelegramChat = "123456:fixture", "-100123"
 	cfg.AlertMattermostURL = "https://mattermost.example/hooks/fixture"
 	cfg.AlertYandexToken, cfg.AlertYandexChat = "fixture-yandex", "0/0/demo"
 	cfg.AlertWebhook = "https://hooks.example/legacy"
-	st, err := store.Open(filepath.Join(t.TempDir(), "alerts.db"))
+	st := newAlertTestStore(t)
+	keyID, err := st.CreateKey(t.Context(), "Fixture", "fixture", []byte{1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
 	p := New(st, nil, nil, config.NewRuntime(cfg), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	var mutex sync.Mutex
 	delivered := map[string][]map[string]any{}
@@ -58,7 +68,7 @@ func TestBudgetAlertsFanOutOnThresholdChanges(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
 	})
 	for _, percent := range []float64{10, 81, 83, 96, 97} {
-		p.checkAlerts(t.Context(), 7, store.Sample{Used5h: percent, TS: time.Now()})
+		p.checkAlerts(t.Context(), keyID, store.Sample{Used5h: percent, TS: time.Now()})
 	}
 	for _, host := range []string{"api.telegram.org", "mattermost.example", "botapi.messenger.yandex.net", "hooks.example"} {
 		if n := len(delivered[host]); n != 2 {
@@ -77,14 +87,74 @@ func TestBudgetAlertsFanOutOnThresholdChanges(t *testing.T) {
 	if yandex[0]["chat_id"] != "0/0/demo" || yandex[0]["important"] != false || yandex[1]["important"] != true {
 		t.Fatal("Yandex payload didn't include chat ID and severity")
 	}
-	if got := delivered["hooks.example"][1]; got["key_id"] != float64(7) || got["level"] != "crit" || got["used_5h"] != float64(96) {
+	if got := delivered["hooks.example"][1]; got["key_id"] != float64(keyID) || got["level"] != "crit" || got["used_5h"] != float64(96) {
 		t.Fatalf("legacy payload changed: %+v", got)
+	}
+	history, err := st.AlertHistory(t.Context(), 0, "mattermost", 20)
+	if err != nil || len(history) != 2 || history[0].Status != "failed" || !history[0].Retryable {
+		t.Fatalf("delivery history: %+v, %v", history, err)
+	}
+	failed := history[0].ID
+	if err := p.RetryAlert(t.Context(), failed); err == nil {
+		t.Fatal("Mattermost retry should receive 503")
+	}
+	if err := p.RetryAlert(t.Context(), failed); !errors.Is(err, store.ErrAlertAlreadyRetried) {
+		t.Fatalf("the original attempt has already been retried: %v", err)
+	}
+	history, err = st.AlertHistory(t.Context(), 0, "mattermost", 20)
+	if err != nil || len(history) != 3 || history[0].RetryOf != failed || history[1].Retryable ||
+		len(delivered["api.telegram.org"]) != 2 {
+		t.Fatalf("retry must affect only Mattermost: %+v, %v", history, err)
+	}
+}
+
+func TestAlertRulesAndKeyStatusSurviveNewPoller(t *testing.T) {
+	st := newAlertTestStore(t)
+	ctx := t.Context()
+	id, err := st.CreateKey(ctx, "Fixture", "fixture", []byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.AlertWebhook = "https://hooks.example/fixture"
+	cfg.AlertMattermostURL = "https://mattermost.example/hooks/fixture"
+	cfg.AlertRules = map[string][]string{"webhook": {"crit", "key_error", "key_recovered"}, "mattermost": {}}
+	newPoller := func() *Poller {
+		p := New(st, nil, nil, config.NewRuntime(cfg), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		p.alertClient.Transport = alertTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "hooks.example" {
+				t.Error("disabled Mattermost channel received a message")
+			}
+			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+		})
+		return p
+	}
+	p := newPoller()
+	sample := store.Sample{Used5h: 81, TS: time.Now()}
+	p.checkAlerts(ctx, id, sample)
+	p.checkKeyAlert(ctx, id, true)
+	p.checkKeyAlert(ctx, id, false)
+	p = newPoller()
+	p.checkKeyAlert(ctx, id, false)
+	p.checkKeyAlert(ctx, id, true)
+	p.checkKeyAlert(ctx, id, true)
+	sample.Used5h = 99
+	p.checkAlerts(ctx, id, sample)
+	newPoller().checkAlerts(ctx, id, sample)
+	history, err := st.AlertHistory(ctx, 0, "", 20)
+	if err != nil || len(history) != 3 {
+		t.Fatalf("history: %+v, %v", history, err)
+	}
+	for i, want := range []string{"crit", "key_recovered", "key_error"} {
+		if history[i].Event.Level != want || history[i].Channel != "webhook" || history[i].Status != "sent" {
+			t.Fatalf("history[%d] = %+v", i, history[i])
+		}
 	}
 }
 
 func TestYandexTestAlertUsesDraftCredentials(t *testing.T) {
 	cfg := config.Default()
-	p := New(nil, nil, nil, config.NewRuntime(cfg), nil)
+	p := New(newAlertTestStore(t), nil, nil, config.NewRuntime(cfg), nil)
 	draft := *cfg
 	draft.AlertYandexToken, draft.AlertYandexChat = "fixture-only", "0/0/draft"
 	p.alertClient.Transport = alertTransport(func(r *http.Request) (*http.Response, error) {
@@ -109,7 +179,7 @@ func TestYandexTestAlertUsesDraftCredentials(t *testing.T) {
 func TestAlertDeliveryDoesNotExposeURL(t *testing.T) {
 	cfg := config.Default()
 	cfg.AlertTelegramToken, cfg.AlertTelegramChat = "123456:fixture", "@alerts"
-	p := New(nil, nil, nil, config.NewRuntime(cfg), nil)
+	p := New(newAlertTestStore(t), nil, nil, config.NewRuntime(cfg), nil)
 	p.alertClient.Transport = alertTransport(func(r *http.Request) (*http.Response, error) {
 		return nil, errors.New(r.URL.String())
 	})

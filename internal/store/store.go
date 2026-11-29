@@ -229,6 +229,21 @@ CREATE TABLE IF NOT EXISTS request_log (
 );
 CREATE INDEX IF NOT EXISTS idx_log_ts ON request_log(ts);
 CREATE INDEX IF NOT EXISTS idx_log_key ON request_log(key_id, ts);
+CREATE TABLE IF NOT EXISTS alert_state (
+	key_id INTEGER NOT NULL REFERENCES naparnik_keys(id) ON DELETE CASCADE,
+	scope TEXT NOT NULL,
+	value TEXT NOT NULL,
+	PRIMARY KEY(key_id, scope)
+);
+CREATE TABLE IF NOT EXISTS alert_history (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts INTEGER NOT NULL,
+	channel TEXT NOT NULL,
+	event_json TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'pending',
+	error TEXT NOT NULL DEFAULT '',
+	retry_of INTEGER UNIQUE
+);
 CREATE TABLE IF NOT EXISTS settings (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL

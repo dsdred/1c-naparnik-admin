@@ -8,20 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"naparnikadmin/internal/config"
 	"naparnikadmin/internal/store"
 )
-
-type budgetAlert struct {
-	keyID   int64
-	keyName string
-	level   string
-	sample  store.Sample
-}
 
 type alertDelivery struct {
 	endpoint      string
@@ -29,14 +24,14 @@ type alertDelivery struct {
 	payload       any
 }
 
-func alertRequest(cfg *config.Config, channel string, alert budgetAlert) alertDelivery {
+func alertRequest(cfg *config.Config, channel string, alert store.AlertEvent) alertDelivery {
 	switch channel {
 	case "webhook":
 		return alertDelivery{endpoint: cfg.AlertWebhook, payload: map[string]any{
-			"key_id": alert.keyID, "level": alert.level,
-			"used_5h": alert.sample.Used5h, "used_week": alert.sample.UsedWeek,
-			"threshold": map[string]float64{"warn": cfg.WarnPercent, "crit": cfg.CritPercent},
-			"time":      alert.sample.TS.UTC().Format(time.RFC3339),
+			"key_id": alert.KeyID, "level": alert.Level,
+			"used_5h": alert.Sample.Used5h, "used_week": alert.Sample.UsedWeek,
+			"threshold": map[string]float64{"warn": alert.Warn, "crit": alert.Crit},
+			"time":      alert.Sample.TS.UTC().Format(time.RFC3339),
 		}}
 	case "telegram":
 		if cfg.AlertTelegramToken == "" || cfg.AlertTelegramChat == "" {
@@ -48,13 +43,13 @@ func alertRequest(cfg *config.Config, channel string, alert budgetAlert) alertDe
 		}
 		return alertDelivery{
 			endpoint: "https://api.telegram.org/bot" + cfg.AlertTelegramToken + "/sendMessage",
-			payload:  map[string]any{"chat_id": chatID, "text": alertText(cfg, alert, false)},
+			payload:  map[string]any{"chat_id": chatID, "text": alertText(alert, false)},
 		}
 	case "mattermost":
 		if cfg.AlertMattermostURL == "" {
 			return alertDelivery{}
 		}
-		return alertDelivery{endpoint: cfg.AlertMattermostURL, payload: map[string]string{"text": alertText(cfg, alert, true)}}
+		return alertDelivery{endpoint: cfg.AlertMattermostURL, payload: map[string]string{"text": alertText(alert, true)}}
 	case "yandex":
 		if cfg.AlertYandexToken == "" || cfg.AlertYandexChat == "" {
 			return alertDelivery{}
@@ -63,8 +58,8 @@ func alertRequest(cfg *config.Config, channel string, alert budgetAlert) alertDe
 			endpoint:      "https://botapi.messenger.yandex.net/bot/v1/messages/sendText/",
 			authorization: "OAuth " + cfg.AlertYandexToken,
 			payload: map[string]any{
-				"chat_id": cfg.AlertYandexChat, "text": alertText(cfg, alert, true),
-				"important": alert.level == "crit", "disable_web_page_preview": true,
+				"chat_id": cfg.AlertYandexChat, "text": alertText(alert, true),
+				"important": alert.Level == "crit", "disable_web_page_preview": true,
 			},
 		}
 	default:
@@ -72,16 +67,16 @@ func alertRequest(cfg *config.Config, channel string, alert budgetAlert) alertDe
 	}
 }
 
-func alertText(cfg *config.Config, alert budgetAlert, markdown bool) string {
-	if alert.level == "test" {
+func alertText(alert store.AlertEvent, markdown bool) string {
+	if alert.Level == "test" {
 		return "Naparnik Admin · тестовое уведомление\nКанал получает уведомления о расходе лимитов."
 	}
-	title, threshold := "Предупреждение о расходе лимита", cfg.WarnPercent
-	if alert.level == "crit" {
-		title, threshold = "Критический расход лимита", cfg.CritPercent
+	title, threshold := "Предупреждение о расходе лимита", alert.Warn
+	if alert.Level == "crit" {
+		title, threshold = "Критический расход лимита", alert.Crit
 	}
-	name := fmt.Sprintf("#%d", alert.keyID)
-	if cleaned := strings.Join(strings.Fields(alert.keyName), " "); cleaned != "" {
+	name := fmt.Sprintf("#%d", alert.KeyID)
+	if cleaned := strings.Join(strings.Fields(alert.KeyName), " "); cleaned != "" {
 		runes := []rune(cleaned)
 		name = string(runes[:min(len(runes), 120)])
 	}
@@ -90,12 +85,18 @@ func alertText(cfg *config.Config, alert budgetAlert, markdown bool) string {
 		// Название ключа выводится как текст. Оно не должно создавать ссылки или упоминания.
 		name = strings.NewReplacer("@", "＠", "\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "<", "&lt;", ">", "&gt;", "~", "\\~").Replace(name)
 	}
+	switch alert.Level {
+	case "key_error":
+		return fmt.Sprintf("Naparnik Admin · ключ недоступен\nКлюч: %s\nПроверьте ключ и тариф в админке.", name)
+	case "key_recovered":
+		return fmt.Sprintf("Naparnik Admin · доступ к ключу восстановлен\nКлюч: %s", name)
+	}
 	text := fmt.Sprintf("Naparnik Admin · %s\nКлюч: %s\nЗа 5 часов: %.1f%% · за неделю: %.1f%%\nПорог: %g%%",
-		title, name, alert.sample.Used5h, alert.sample.UsedWeek, threshold)
-	if reset := alert.sample.Reset5h; reset != nil {
+		title, name, alert.Sample.Used5h, alert.Sample.UsedWeek, threshold)
+	if reset := alert.Sample.Reset5h; reset != nil {
 		text += "\nСброс 5-часового окна: " + reset.UTC().Format("02.01 15:04 UTC")
 	}
-	if reset := alert.sample.ResetWk; reset != nil {
+	if reset := alert.Sample.ResetWk; reset != nil {
 		text += "\nСброс недельного окна: " + reset.UTC().Format("02.01 15:04 UTC")
 	}
 	return text
@@ -139,13 +140,67 @@ func (p *Poller) sendAlert(ctx context.Context, channel string, delivery alertDe
 	return nil
 }
 
-// TestAlert отправляет одно тестовое уведомление без сохранения настроек и состояния порогов.
-func (p *Poller) TestAlert(ctx context.Context, cfg *config.Config, channel string) error {
-	delivery := alertRequest(cfg, channel, budgetAlert{
-		level: "test", sample: store.Sample{TS: time.Now()},
-	})
+var ErrChannelNotConfigured = errors.New("канал не настроен. Укажите параметры и повторите проверку")
+
+func (p *Poller) deliverAlert(ctx context.Context, cfg *config.Config, channel string, event store.AlertEvent, retryOf int64) error {
+	delivery := alertRequest(cfg, channel, event)
 	if delivery.endpoint == "" {
-		return errors.New("канал не настроен. Укажите параметры и повторите проверку")
+		return ErrChannelNotConfigured
 	}
-	return p.sendAlert(ctx, channel, delivery)
+	id, err := p.store.StartAlert(ctx, channel, event, retryOf)
+	if err != nil {
+		p.log.Warn("не удалось начать запись в истории уведомлений", "channel", channel, "err", err)
+		if retryOf != 0 || event.Level == "test" {
+			return err
+		}
+	}
+	sendErr := p.sendAlert(ctx, channel, delivery)
+	if id != 0 {
+		status, message := "sent", ""
+		if sendErr != nil {
+			status, message = "failed", sendErr.Error()
+		}
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := p.store.FinishAlert(finishCtx, id, status, message); err != nil {
+			p.log.Warn("не удалось записать результат отправки", "channel", channel, "id", id, "err", err)
+		}
+	}
+	return sendErr
+}
+
+// TestAlert отправляет одно тестовое уведомление и записывает результат.
+func (p *Poller) TestAlert(ctx context.Context, cfg *config.Config, channel string) error {
+	return p.deliverAlert(ctx, cfg, channel, store.AlertEvent{
+		Level: "test", Sample: store.Sample{TS: time.Now()}, Warn: cfg.WarnPercent, Crit: cfg.CritPercent,
+	}, 0)
+}
+
+func (p *Poller) RetryAlert(ctx context.Context, id int64) error {
+	attempt, err := p.store.AlertAttempt(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !attempt.Retryable {
+		return store.ErrAlertAlreadyRetried
+	}
+	return p.deliverAlert(ctx, p.cfg.Snapshot(), attempt.Channel, attempt.Event, id)
+}
+
+func (p *Poller) dispatchAlert(ctx context.Context, cfg *config.Config, event store.AlertEvent) {
+	var deliveries sync.WaitGroup
+	for _, channel := range config.AlertChannels() {
+		if !slices.Contains(cfg.AlertsForChannel(channel), event.Level) {
+			continue
+		}
+		deliveries.Add(1)
+		go func() {
+			defer deliveries.Done()
+			err := p.deliverAlert(ctx, cfg, channel, event, 0)
+			if err != nil && !errors.Is(err, ErrChannelNotConfigured) {
+				p.log.Warn("алерт не доставлен", "channel", channel, "key_id", event.KeyID, "err", err)
+			}
+		}()
+	}
+	deliveries.Wait()
 }

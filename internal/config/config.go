@@ -58,23 +58,24 @@ func (d Duration) D() time.Duration { return time.Duration(d) }
 
 // Config — полная конфигурация сервиса.
 type Config struct {
-	DataDir            string     `yaml:"data_dir" json:"data_dir"`
-	UpstreamBase       string     `yaml:"upstream_base" json:"upstream_base"`
-	ModelID            string     `yaml:"model_id" json:"model_id"`
-	Listeners          []Listener `yaml:"listeners" json:"listeners"`
-	StreamMode         string     `yaml:"stream_mode" json:"stream_mode"`
-	AutoCompactAt      float64    `yaml:"auto_compact_at" json:"auto_compact_at"`
-	BudgetPollInterval Duration   `yaml:"budget_poll_interval" json:"budget_poll_interval"`
-	SessionTTL         Duration   `yaml:"session_ttl" json:"session_ttl"`
-	RequestTimeout     Duration   `yaml:"request_timeout" json:"request_timeout"`
-	AlertWebhook       string     `yaml:"alert_webhook,omitempty" json:"alert_webhook,omitempty"`
-	AlertTelegramToken string     `yaml:"alert_telegram_token,omitempty" json:"-"`
-	AlertTelegramChat  string     `yaml:"alert_telegram_chat_id,omitempty" json:"alert_telegram_chat_id,omitempty"`
-	AlertMattermostURL string     `yaml:"alert_mattermost_webhook,omitempty" json:"-"`
-	AlertYandexToken   string     `yaml:"alert_yandex_token,omitempty" json:"-"`
-	AlertYandexChat    string     `yaml:"alert_yandex_chat_id,omitempty" json:"alert_yandex_chat_id,omitempty"`
-	WarnPercent        float64    `yaml:"warn_percent" json:"warn_percent"`
-	CritPercent        float64    `yaml:"crit_percent" json:"crit_percent"`
+	DataDir            string              `yaml:"data_dir" json:"data_dir"`
+	UpstreamBase       string              `yaml:"upstream_base" json:"upstream_base"`
+	ModelID            string              `yaml:"model_id" json:"model_id"`
+	Listeners          []Listener          `yaml:"listeners" json:"listeners"`
+	StreamMode         string              `yaml:"stream_mode" json:"stream_mode"`
+	AutoCompactAt      float64             `yaml:"auto_compact_at" json:"auto_compact_at"`
+	BudgetPollInterval Duration            `yaml:"budget_poll_interval" json:"budget_poll_interval"`
+	SessionTTL         Duration            `yaml:"session_ttl" json:"session_ttl"`
+	RequestTimeout     Duration            `yaml:"request_timeout" json:"request_timeout"`
+	AlertWebhook       string              `yaml:"alert_webhook,omitempty" json:"alert_webhook,omitempty"`
+	AlertTelegramToken string              `yaml:"alert_telegram_token,omitempty" json:"-"`
+	AlertTelegramChat  string              `yaml:"alert_telegram_chat_id,omitempty" json:"alert_telegram_chat_id,omitempty"`
+	AlertMattermostURL string              `yaml:"alert_mattermost_webhook,omitempty" json:"-"`
+	AlertYandexToken   string              `yaml:"alert_yandex_token,omitempty" json:"-"`
+	AlertYandexChat    string              `yaml:"alert_yandex_chat_id,omitempty" json:"alert_yandex_chat_id,omitempty"`
+	AlertRules         map[string][]string `yaml:"alert_rules,omitempty" json:"alert_rules,omitempty"`
+	WarnPercent        float64             `yaml:"warn_percent" json:"warn_percent"`
+	CritPercent        float64             `yaml:"crit_percent" json:"crit_percent"`
 
 	path string `yaml:"-"`
 }
@@ -117,6 +118,9 @@ func Load(path string) (*Config, error) {
 	cfg.applyEnv()
 	cfg.normalize()
 	if err := cfg.ValidateAlertChannels(); err != nil {
+		return nil, err
+	}
+	if err := ValidateAlertRules(cfg.AlertRules); err != nil {
 		return nil, err
 	}
 	return cfg, nil

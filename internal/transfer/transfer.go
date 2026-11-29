@@ -79,21 +79,22 @@ type Token struct {
 
 // Settings — настройки сервиса в том виде, в каком их видит админка.
 type Settings struct {
-	ModelID            string  `json:"model_id"`
-	StreamMode         string  `json:"stream_mode"`
-	AutoCompactAt      float64 `json:"auto_compact_at"`
-	BudgetPollInterval string  `json:"budget_poll_interval"`
-	SessionTTL         string  `json:"session_ttl"`
-	RequestTimeout     string  `json:"request_timeout"`
-	WarnPercent        float64 `json:"warn_percent"`
-	CritPercent        float64 `json:"crit_percent"`
-	AlertWebhook       string  `json:"alert_webhook,omitempty"`
-	AlertTelegramToken string  `json:"alert_telegram_token,omitempty"`
-	AlertTelegramChat  string  `json:"alert_telegram_chat_id,omitempty"`
-	AlertMattermostURL string  `json:"alert_mattermost_webhook,omitempty"`
-	AlertYandexToken   string  `json:"alert_yandex_token,omitempty"`
-	AlertYandexChat    string  `json:"alert_yandex_chat_id,omitempty"`
-	UpstreamBase       string  `json:"upstream_base"`
+	ModelID            string              `json:"model_id"`
+	StreamMode         string              `json:"stream_mode"`
+	AutoCompactAt      float64             `json:"auto_compact_at"`
+	BudgetPollInterval string              `json:"budget_poll_interval"`
+	SessionTTL         string              `json:"session_ttl"`
+	RequestTimeout     string              `json:"request_timeout"`
+	WarnPercent        float64             `json:"warn_percent"`
+	CritPercent        float64             `json:"crit_percent"`
+	AlertWebhook       string              `json:"alert_webhook,omitempty"`
+	AlertTelegramToken string              `json:"alert_telegram_token,omitempty"`
+	AlertTelegramChat  string              `json:"alert_telegram_chat_id,omitempty"`
+	AlertMattermostURL string              `json:"alert_mattermost_webhook,omitempty"`
+	AlertYandexToken   string              `json:"alert_yandex_token,omitempty"`
+	AlertYandexChat    string              `json:"alert_yandex_chat_id,omitempty"`
+	AlertRules         map[string][]string `json:"alert_rules,omitempty"`
+	UpstreamBase       string              `json:"upstream_base"`
 }
 
 // Bundle — содержимое файла переноса до шифрования.
@@ -153,6 +154,7 @@ func SettingsFrom(cfg *config.Config) Settings {
 		AlertMattermostURL: cfg.AlertMattermostURL,
 		AlertYandexToken:   cfg.AlertYandexToken,
 		AlertYandexChat:    cfg.AlertYandexChat,
+		AlertRules:         cfg.AlertRules,
 		UpstreamBase:       cfg.UpstreamBase,
 	}
 }
@@ -213,6 +215,10 @@ func (s Settings) Apply(cfg *config.Config) error {
 	cfg.AlertMattermostURL = strings.TrimSpace(s.AlertMattermostURL)
 	cfg.AlertYandexToken = strings.TrimSpace(s.AlertYandexToken)
 	cfg.AlertYandexChat = strings.TrimSpace(s.AlertYandexChat)
+	if err := config.ValidateAlertRules(s.AlertRules); err != nil {
+		return err
+	}
+	cfg.AlertRules = s.AlertRules
 	if err := cfg.ValidateAlertChannels(); err != nil {
 		return err
 	}

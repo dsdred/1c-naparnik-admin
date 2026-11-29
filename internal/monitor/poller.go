@@ -25,7 +25,6 @@ type Poller struct {
 
 	mu     sync.Mutex
 	flight map[int64]chan struct{}
-	levels map[int64]string
 }
 
 // New создаёт поллер.
@@ -36,7 +35,7 @@ func New(st *store.Store, client *naparnik.Client, cipher *secrets.Cipher, cfg *
 			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		flight: map[int64]chan struct{}{}, levels: map[int64]string{},
+		flight: map[int64]chan struct{}{},
 	}
 }
 
@@ -114,6 +113,7 @@ func (p *Poller) Refresh(ctx context.Context, keyID int64) (store.Sample, error)
 	key, err := p.cipher.Decrypt(enc)
 	if err != nil {
 		_ = p.store.UpdateKeyStatus(ctx, keyID, "error", err.Error())
+		p.checkKeyAlert(ctx, keyID, false)
 		return store.Sample{}, err
 	}
 
@@ -123,6 +123,10 @@ func (p *Poller) Refresh(ctx context.Context, keyID int64) (store.Sample, error)
 	if err != nil {
 		ge := naparnikError(err)
 		_ = p.store.UpdateKeyStatus(ctx, keyID, ge.code, ge.text)
+		if fault, ok := naparnik.AsFault(err); ok &&
+			(fault.Status == http.StatusUnauthorized || fault.Status == http.StatusForbidden || fault.Code == "no_active_tariff") {
+			p.checkKeyAlert(ctx, keyID, false)
+		}
 		return store.Sample{}, err
 	}
 
@@ -138,6 +142,7 @@ func (p *Poller) Refresh(ctx context.Context, keyID int64) (store.Sample, error)
 		return store.Sample{}, err
 	}
 	_ = p.store.UpdateKeyStatus(ctx, keyID, "active", "")
+	p.checkKeyAlert(ctx, keyID, true)
 	p.checkAlerts(ctx, keyID, sample)
 	return sample, nil
 }
@@ -176,33 +181,42 @@ func (p *Poller) checkAlerts(ctx context.Context, keyID int64, s store.Sample) {
 	case s.UsedWeek >= cfg.WarnPercent || s.Used5h >= cfg.WarnPercent:
 		level = "warn"
 	}
-	p.mu.Lock()
-	prev := p.levels[keyID]
-	p.levels[keyID] = level
-	p.mu.Unlock()
-	if level == "" || level == prev {
+	changed, err := p.store.AlertState(ctx, keyID, "budget", level)
+	if err != nil {
+		p.log.Warn("не удалось обновить состояние порога", "key_id", keyID, "err", err)
 		return
 	}
-	var name string
-	if cfg.AlertTelegramToken != "" || cfg.AlertMattermostURL != "" || cfg.AlertYandexToken != "" {
-		if key, err := p.store.GetKey(ctx, keyID); err == nil {
-			name = key.Name
-		}
+	if level == "" || !changed {
+		return
 	}
-	alert := budgetAlert{keyID: keyID, keyName: name, level: level, sample: s}
-	var deliveries sync.WaitGroup
-	for _, channel := range []string{"webhook", "telegram", "mattermost", "yandex"} {
-		delivery := alertRequest(cfg, channel, alert)
-		if delivery.endpoint == "" {
-			continue
-		}
-		deliveries.Add(1)
-		go func() {
-			defer deliveries.Done()
-			if err := p.sendAlert(ctx, channel, delivery); err != nil {
-				p.log.Warn("алерт не доставлен", "channel", channel, "key_id", keyID, "err", err)
-			}
-		}()
+	p.notifyKey(ctx, cfg, keyID, level, s)
+}
+
+func (p *Poller) checkKeyAlert(ctx context.Context, keyID int64, recovered bool) {
+	var changed bool
+	var err error
+	level := "key_error"
+	if recovered {
+		level = "key_recovered"
+		changed, err = p.store.RecoverAlertKey(ctx, keyID)
+	} else {
+		changed, err = p.store.AlertState(ctx, keyID, "key", "error")
 	}
-	deliveries.Wait()
+	if err != nil {
+		p.log.Warn("не удалось обновить состояние ключа", "key_id", keyID, "err", err)
+		return
+	}
+	if changed {
+		p.notifyKey(ctx, p.cfg.Snapshot(), keyID, level, store.Sample{TS: time.Now()})
+	}
+}
+
+func (p *Poller) notifyKey(ctx context.Context, cfg *config.Config, keyID int64, level string, sample store.Sample) {
+	key, err := p.store.GetKey(ctx, keyID)
+	if err != nil || key.Disabled {
+		return
+	}
+	p.dispatchAlert(ctx, cfg, store.AlertEvent{
+		KeyID: keyID, KeyName: key.Name, Level: level, Sample: sample, Warn: cfg.WarnPercent, Crit: cfg.CritPercent,
+	})
 }
