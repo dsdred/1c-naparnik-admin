@@ -127,7 +127,13 @@ func TestRecoverAcceptedTurnAfterSSEEnds(t *testing.T) {
 }
 
 func TestDSHUnidentifiedForkWhileMainTurnIsPending(t *testing.T) {
-	var mainPosts, creates atomic.Int64
+	t.Run("side completes", func(t *testing.T) { testDSHUnidentifiedFork(t, false) })
+	t.Run("side retry after main recovers", func(t *testing.T) { testDSHUnidentifiedFork(t, true) })
+}
+
+func testDSHUnidentifiedFork(t *testing.T, interruptSide bool) {
+	t.Helper()
+	var mainPosts, sidePosts, creates atomic.Int64
 	var answerReady atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -148,8 +154,24 @@ func TestDSHUnidentifiedForkWhileMainTurnIsPending(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"messages": messages})
 		case r.URL.Path == "/conversations/dialog-2/messages":
 			w.Header().Set("Content-Type", "text/event-stream")
+			var request naparnik.MessageRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("side message: %v", err)
+				return
+			}
+			if request.Content != "side question" {
+				testSSE(t, w, naparnik.Packet{UUID: "side-seed", Role: RoleUser, Finished: true})
+				return
+			}
+			sidePosts.Add(1)
+			if interruptSide {
+				testSSE(t, w, naparnik.Packet{UUID: "accepted-side", Role: RoleUser, Finished: true})
+				return
+			}
 			testSSE(t, w, naparnik.Packet{UUID: "side-answer", Role: RoleAssistant, Finished: true,
 				Content: &naparnik.AssistantContent{Content: "side answer"}})
+		case r.URL.Path == "/conversations/dialog-2":
+			fmt.Fprint(w, `{"messages":[{"uuid":"accepted-side","role":"user","content":"side question"},{"uuid":"side-answer","parent_uuid":"accepted-side","role":"assistant","content":{"content":"side answer"}}]}`)
 		case strings.HasSuffix(r.URL.Path, "/context_tokens"):
 			fmt.Fprint(w, "{}")
 		default:
@@ -172,7 +194,11 @@ func TestDSHUnidentifiedForkWhileMainTurnIsPending(t *testing.T) {
 	side.Turns = append([]Turn(nil), main.Turns...)
 	side.Turns = append(side.Turns, Turn{Role: RoleUser, Text: "side context"}, Turn{Role: RoleUser, Text: "side question"})
 	reply, err := engine.Execute(t.Context(), side)
-	if err != nil || reply.Text() != "side answer" {
+	if interruptSide {
+		if err == nil || sidePosts.Load() != 1 {
+			t.Fatalf("expected an accepted but interrupted side question: %v, %v", reply, err)
+		}
+	} else if err != nil || reply.Text() != "side answer" {
 		t.Fatalf("side question: %v, %v", reply, err)
 	}
 	answerReady.Store(true)
@@ -180,8 +206,15 @@ func TestDSHUnidentifiedForkWhileMainTurnIsPending(t *testing.T) {
 	if err != nil || reply.Text() != "main recovered" {
 		t.Fatalf("main recovery: %v, %v", reply, err)
 	}
-	if mainPosts.Load() != 1 || creates.Load() != 2 {
-		t.Fatalf("main posts = %d, conversations = %d", mainPosts.Load(), creates.Load())
+	if interruptSide {
+		engine = New(engine.client, engine.store, engine.cfg)
+		reply, err = engine.Execute(t.Context(), side)
+		if err != nil || reply.Text() != "side answer" {
+			t.Fatalf("side recovery after main: %v, %v", reply, err)
+		}
+	}
+	if mainPosts.Load() != 1 || sidePosts.Load() != 1 || creates.Load() != 2 {
+		t.Fatalf("main posts = %d, side posts = %d, conversations = %d", mainPosts.Load(), sidePosts.Load(), creates.Load())
 	}
 }
 

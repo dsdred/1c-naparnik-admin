@@ -290,46 +290,59 @@ func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error
 			queueStart = time.Time{}
 		}
 	}
-	gate := e.activeSessions()
-	acquire := func(key string) (func(), error) {
+	lock := func(key string) (func(), error) {
 		unlock, err := e.lockSession(ctx, sessionLockKey(in.Token.ID, in.Protocol, key), onWait)
+		recordWait()
+		return unlock, err
+	}
+	var detachedKey string
+	if in.DetachRecoveryFork {
+		detachedKey = scopedSessionKey("dsh:history:"+turnDigest(in.Turns), sessionKey)
+		// Lock the exact history first so a concurrent retry sees the binding
+		// saved by the first attempt, even if the main request has recovered.
+		unlock, err := lock(detachedKey)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		binding, err := e.store.GetSession(ctx, in.Token.ID, in.Protocol, detachedKey)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		ttl := e.cfg.Snapshot().SessionTTL.D()
+		if binding.Conversation != "" && (ttl <= 0 || timeSince(binding.UpdatedAt) <= ttl) {
+			sessionKey = detachedKey
+			in.DetachRecoveryFork = false
+		}
+	}
+	var unlockMain func()
+	if sessionKey != detachedKey {
+		unlockMain, err = lock(sessionKey)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if unlockMain != nil {
+				unlockMain()
+			}
+		}()
+	}
+	gate := e.activeSessions()
+	if !gate.TryAcquire(1) {
+		onWait()
+		err := gate.Acquire(ctx, 1)
 		recordWait()
 		if err != nil {
 			return nil, err
 		}
-		if !gate.TryAcquire(1) {
-			onWait()
-			err := gate.Acquire(ctx, 1)
-			recordWait()
-			if err != nil {
-				unlock()
-				return nil, err
-			}
-		}
-		return func() {
-			gate.Release(1)
-			unlock()
-		}, nil
 	}
-	release, err := acquire(sessionKey)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if release != nil {
-			release()
-		}
-	}()
+	defer gate.Release(1)
 
 	ctx = e.client.PinEndpoint(ctx)
 	reply, err = e.executeLocked(ctx, in, sessionKey, sticky, false, started)
 	if errors.Is(err, errDetachedRecovery) {
-		detachedKey := scopedSessionKey("dsh:history:"+turnDigest(in.Turns), sessionKey)
-		release()
-		release, err = acquire(detachedKey)
-		if err != nil {
-			return nil, err
-		}
+		unlockMain()
+		unlockMain = nil
 		sessionKey = detachedKey
 		in.DetachRecoveryFork = false
 		reply, err = e.executeLocked(ctx, in, sessionKey, sticky, false, started)
