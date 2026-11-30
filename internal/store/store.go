@@ -956,6 +956,7 @@ type LogFilter struct {
 	Protocol    string
 	Status      int
 	StatusGroup string
+	ErrorCause  string
 	Since       time.Time
 	Until       time.Time
 	Limit       int
@@ -989,6 +990,10 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 		where += " AND status>=400"
 	case "success":
 		where += " AND status<400"
+	}
+	if f.ErrorCause != "" {
+		where += " AND (" + logErrorCause + ")=?"
+		args = append(args, f.ErrorCause)
 	}
 	if !f.Since.IsZero() {
 		where += " AND ts>=?"
@@ -1126,6 +1131,9 @@ type SeriesPoint struct {
 	TS       time.Time `json:"ts"`
 	Requests int       `json:"requests"`
 	Tokens   int       `json:"tokens"`
+	Input    int       `json:"input_tokens"`
+	Cached   int       `json:"cached_tokens"`
+	Output   int       `json:"output_tokens"`
 	UsedWeek float64   `json:"used_week"`
 	Used5h   float64   `json:"used_5h"`
 }
@@ -1140,7 +1148,7 @@ func (s *Store) SeriesByHour(ctx context.Context, keyID, tokenID int64, since, u
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT (ts/3600)*3600 AS bucket,
-		        COUNT(*), COALESCE(SUM(prompt_tokens+completion_tokens),0)
+		        COUNT(*), SUM(prompt_tokens), SUM(MAX(0, MIN(cached_tokens, prompt_tokens))), SUM(completion_tokens)
 		 FROM request_log`+where+` GROUP BY bucket ORDER BY bucket`, args...)
 	if err != nil {
 		return nil, err
@@ -1150,11 +1158,13 @@ func (s *Store) SeriesByHour(ctx context.Context, keyID, tokenID int64, since, u
 	var order []int64
 	for rows.Next() {
 		var bucket int64
-		var reqs, tokens int
-		if err := rows.Scan(&bucket, &reqs, &tokens); err != nil {
+		var point SeriesPoint
+		if err := rows.Scan(&bucket, &point.Requests, &point.Input, &point.Cached, &point.Output); err != nil {
 			return nil, err
 		}
-		points[bucket] = &SeriesPoint{TS: time.Unix(bucket, 0).UTC(), Requests: reqs, Tokens: tokens}
+		point.TS = time.Unix(bucket, 0).UTC()
+		point.Tokens = point.Input + point.Output
+		points[bucket] = &point
 		order = append(order, bucket)
 	}
 	if err := rows.Err(); err != nil {

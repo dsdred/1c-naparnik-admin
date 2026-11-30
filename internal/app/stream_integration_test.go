@@ -26,6 +26,7 @@ const token = "review-local-test-token"
 type fixture struct {
 	gateway       http.Handler
 	store         *store.Store
+	cfg           *config.Runtime
 	conversations atomic.Int64
 }
 
@@ -78,11 +79,30 @@ func newFixture(t *testing.T, mode string, packets ...string) *fixture {
 	}
 	f.gateway = a.GatewayHandler()
 	f.store = a.Store
+	f.cfg = a.Cfg
 	return f
 }
 
 const finished = `{"uuid":"answer","role":"assistant","finished":true,"content":{"content":"ready"}}`
 const chat = `{"messages":[{"role":"user","content":"question"}]}`
+
+func TestGatewayLogOmitsTextButKeepsTrace(t *testing.T) {
+	f := newFixture(t, "final", finished)
+	if err := f.cfg.Update(func(cfg *config.Config) error { cfg.OmitRequestText = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(chat))
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	f.gateway.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("gateway: %d %s", w.Code, w.Body)
+	}
+	entry := waitForLogEntries(t, f.store, 1)[0]
+	if entry.Prompt != "" || entry.Protocol != "openai" || entry.Status != http.StatusOK || entry.Trace == nil {
+		t.Fatalf("unexpected journal entry: %+v", entry)
+	}
+}
 
 func request(h http.Handler, method, path, body, expectedToken, session string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))

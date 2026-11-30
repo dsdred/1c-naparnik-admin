@@ -77,6 +77,8 @@ type Config struct {
 	Conversation           ConversationDefaults `yaml:"conversation_defaults" json:"conversation_defaults"`
 	ServerToolRules        ServerToolRules      `yaml:"server_tool_rules,omitempty" json:"server_tool_rules,omitempty"`
 	CollectServerToolStats bool                 `yaml:"collect_server_tool_stats,omitempty" json:"collect_server_tool_stats"`
+	LogRetentionDays       int                  `yaml:"log_retention_days,omitempty" json:"log_retention_days"`
+	OmitRequestText        bool                 `yaml:"omit_request_text,omitempty" json:"omit_request_text"`
 	WarnPercent            float64              `yaml:"warn_percent" json:"warn_percent"`
 	CritPercent            float64              `yaml:"crit_percent" json:"crit_percent"`
 
@@ -129,6 +131,9 @@ func Load(path string) (*Config, error) {
 	if err := cfg.ServerToolRules.Validate(); err != nil {
 		return nil, err
 	}
+	if err := ValidateLogRetentionDays(cfg.LogRetentionDays); err != nil {
+		return nil, err
+	}
 	if err := cfg.ValidateAlertChannels(); err != nil {
 		return nil, err
 	}
@@ -136,6 +141,13 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func ValidateLogRetentionDays(days int) error {
+	if days < 0 || days > 3650 {
+		return fmt.Errorf("срок хранения журнала должен быть от 0 до 3650 дней")
+	}
+	return nil
 }
 
 func (c *Config) applyEnv() {

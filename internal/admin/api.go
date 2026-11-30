@@ -735,7 +735,10 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 // статус, окно «от/до». Один разбор на список и выгрузку — иначе фильтры в них
 // разъезжаются.
 func parseLogFilter(q url.Values) (store.LogFilter, error) {
-	f := store.LogFilter{Protocol: q.Get("protocol"), StatusGroup: q.Get("status_group")}
+	f := store.LogFilter{Protocol: q.Get("protocol"), StatusGroup: q.Get("status_group"), ErrorCause: q.Get("error_cause")}
+	if !store.ValidLogErrorCause(f.ErrorCause) {
+		return f, errors.New("Неизвестная причина ошибки")
+	}
 	switch f.StatusGroup {
 	case "", "errors", "success":
 	default:
@@ -994,6 +997,8 @@ func (s *Server) putListeners(w http.ResponseWriter, r *http.Request) {
 // ---------- настройки ----------
 
 type settingsView struct {
+	LogRetentionDays       *int                         `json:"log_retention_days,omitempty"`
+	OmitRequestText        *bool                        `json:"omit_request_text,omitempty"`
 	CollectServerToolStats *bool                        `json:"collect_server_tool_stats,omitempty"`
 	Conversation           *config.ConversationDefaults `json:"conversation_defaults,omitempty"`
 	ServerToolRules        config.ServerToolRules       `json:"server_tool_rules,omitempty"`
@@ -1041,6 +1046,8 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	cfg := s.Cfg.Snapshot()
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, settingsView{
+		LogRetentionDays:       &cfg.LogRetentionDays,
+		OmitRequestText:        &cfg.OmitRequestText,
 		ModelID:                cfg.ModelName(),
 		Conversation:           &cfg.Conversation,
 		ServerToolRules:        cfg.ServerToolRules,
@@ -1081,6 +1088,15 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func applySettings(next *config.Config, req settingsView) error {
+	if req.LogRetentionDays != nil {
+		if err := config.ValidateLogRetentionDays(*req.LogRetentionDays); err != nil {
+			return err
+		}
+		next.LogRetentionDays = *req.LogRetentionDays
+	}
+	if req.OmitRequestText != nil {
+		next.OmitRequestText = *req.OmitRequestText
+	}
 	if req.CollectServerToolStats != nil {
 		next.CollectServerToolStats = *req.CollectServerToolStats
 	}

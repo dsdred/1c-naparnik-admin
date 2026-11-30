@@ -645,6 +645,7 @@ async function renderOverview(main, revision = state.viewRevision) {
         ${keys.length ? keys.slice(0, 3).map(overviewBudget).join('') : '<p class="muted">Ключей пока нет.</p>'}
       </section>
     </div>
+    ${gatewayHealthHTML(ov.health)}
     <section class="console-incidents">
       <div class="row card-head"><h2>Последние ошибки</h2><span class="spacer"></span><button class="btn ghost" onclick="openErrorJournal()">Все ошибки</button></div>
       ${state.overviewErrors.length ? `
@@ -654,6 +655,40 @@ async function renderOverview(main, revision = state.viewRevision) {
             <td><span class="badge crit">${e.status}</span></td></tr>`).join('')}</tbody>
         </table>` : '<p class="muted">За последние 24 часа ошибок в журнале нет.</p>'}
     </section>`;
+}
+
+const LOG_ERROR_CAUSES = {
+  upstream: 'Связь или ошибка API 1С',
+  timeout: 'Таймаут',
+  limit: 'Лимит или тариф',
+  stream: 'Сбой потока SSE',
+  recovery: 'Ожидание восстановления',
+  other: 'Прочие ошибки',
+};
+
+function gatewayHealthHTML(health) {
+  if (!health) return '';
+  const { hour, day } = health;
+  const windows = [hour, day];
+  const cells = (value) => windows.map((window) => `<td>${value(window)}</td>`).join('');
+  const recovery = (window) => window.recovery_attempts
+    ? `${fmtNum(window.recovered)} из ${fmtNum(window.recovery_attempts)} · ${fmtPct(window.recovered / window.recovery_attempts * 100)}`
+    : '—';
+  return `<section class="card console-panel gateway-health">
+    <h2>Здоровье шлюза ${infoBtn('Сводка по журналу. Очередь усредняется по запросам с замером. Доля восстановления считается по попыткам с отметкой о восстановлении или ожидании восстановления.', 'Как рассчитано здоровье шлюза')}</h2>
+    <div class="console-table-scroll"><table aria-label="Здоровье шлюза">
+      <thead><tr><th>Показатель</th><th>Последний час</th><th>Последние сутки</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Запросы</th>${cells(w => fmtNum(w.requests))}</tr>
+        <tr><th scope="row">Среднее ожидание в очереди</th>${cells(w => w.queue_samples ? fmtLogLatency(Math.round(w.queue_ms / w.queue_samples)) : '—')}</tr>
+        <tr><th scope="row">Восстановленные ответы</th>${cells(recovery)}</tr>
+        ${Object.entries(LOG_ERROR_CAUSES).map(([cause, label]) => `<tr><th scope="row">${esc(label)}</th>
+          ${cells(w => w.errors[cause] ? `<button type="button" class="console-link" data-cause="${cause}" data-from="${esc(w.from)}" data-until="${esc(w.until)}"
+            aria-label="${esc(label + ': ' + fmtNum(w.errors[cause]) + ' · открыть журнал')}"
+            onclick="openActivityInterval(this.dataset.from, this.dataset.until, 0, 0, this.dataset.cause)">${fmtNum(w.errors[cause])}</button>` : '0')}</tr>`).join('')}
+      </tbody>
+    </table></div>
+  </section>`;
 }
 
 function overviewBudget(k) {
@@ -950,6 +985,12 @@ async function renderKeyUsage(main, revision) {
   const countTokens = (t) => t.prompt_tokens + t.completion_tokens;
   const tokens = [...(u.by_token || [])].sort((a, b) => countTokens(b) - countTokens(a));
   const chartUsage = tokenId ? tokens.find((t) => String(t.token_id) === tokenId) : usage;
+  const chartTotals = (u.series || []).reduce((total, point) => {
+    total.input += point.input_tokens || 0;
+    total.cached += point.cached_tokens || 0;
+    total.output += point.output_tokens || 0;
+    return total;
+  }, { input: 0, cached: 0, output: 0 });
   const from = Date.parse(u.period_start);
   const until = Date.parse(u.period_end);
   const { bucketHours } = KEY_RANGES[state.usageRange];
@@ -987,9 +1028,10 @@ async function renderKeyUsage(main, revision) {
         </label>
         ${keyUsageChart(u, bucketHours, tokenId)}
         <div class="key-usage-breakdown">
-          <div><span class="muted small">Входные</span><strong>${fmtNum(chartUsage?.prompt_tokens || 0)}</strong></div>
-          <div><span class="muted small">Выходные</span><strong>${fmtNum(chartUsage?.completion_tokens || 0)}</strong></div>
-          <div><span class="muted small">Из кэша</span><strong>${fmtNum(chartUsage?.cached_tokens || 0)}</strong></div>
+          <div><span class="muted small">Весь вход</span><strong>${fmtNum(chartTotals.input)}</strong></div>
+          <div><span class="muted small key-chart-label" data-part="cached">Вход из кэша</span><strong>${fmtNum(chartTotals.cached)}</strong></div>
+          <div><span class="muted small key-chart-label" data-part="uncached">Вход без кэша</span><strong>${fmtNum(chartTotals.input - chartTotals.cached)}</strong></div>
+          <div><span class="muted small key-chart-label" data-part="output">Выход</span><strong>${fmtNum(chartTotals.output)}</strong></div>
         </div>
       </section>
       <section class="card console-panel key-budget">
@@ -1058,25 +1100,35 @@ function keyUsageChart(u, bucketHours, tokenId) {
   if (!u.series?.some((point) => point.tokens > 0) || !Number.isInteger(size) || size < 1 || size > 32) {
     return '<p class="muted small key-chart-empty">За выбранный период расхода токенов нет.</p>';
   }
-  const bins = Array.from({ length: size }, () => 0);
+  const bins = Array.from({ length: size }, () => ({ cached: 0, uncached: 0, output: 0 }));
   for (const point of u.series) {
     const index = Math.floor((new Date(point.ts).getTime() - start) / step);
-    if (index >= 0 && index < size) bins[index] += point.tokens || 0;
+    if (index >= 0 && index < size) {
+      const cached = point.cached_tokens || 0;
+      bins[index].cached += cached;
+      bins[index].uncached += (point.input_tokens || 0) - cached;
+      bins[index].output += point.output_tokens || 0;
+    }
   }
-  const peak = Math.max(1, ...bins);
+  const total = (bin) => bin.cached + bin.uncached + bin.output;
+  const peak = Math.max(1, ...bins.map(total));
   const compact = new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 });
   const axisLabel = new Intl.DateTimeFormat('ru-RU', bucketHours === 1 ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: '2-digit' });
   const marks = [0, 1, 2, 3].map((i) => axisLabel.format(start + (end - start) * i / 3));
   return `<div class="key-chart" role="group" aria-label="Расход токенов по интервалам. Пиковое значение ${fmtNum(peak)}">
     <div class="key-chart-scale muted small"><span>${compact.format(peak)}</span><span>${compact.format(peak / 2)}</span><span>0</span></div>
     <div class="key-chart-plot" style="--key-chart-bins:${size}">
-      ${bins.map((value, i) => {
+      ${bins.map((bin, i) => {
+        const value = total(bin);
         if (!value) return '<span aria-hidden="true"></span>';
         const from = Math.max(since, start + i * step);
         const until = Math.min(end, start + (i + 1) * step);
-        const label = `${fmtTime(from)} – ${fmtTime(until)} · ${fmtNum(value)} токенов`;
+        const label = `${fmtTime(from)} – ${fmtTime(until)} · вход ${fmtNum(bin.cached + bin.uncached)} (из кэша ${fmtNum(bin.cached)}, без кэша ${fmtNum(bin.uncached)}), выход ${fmtNum(bin.output)}`;
         return `<button type="button" title="${esc(label)}" aria-label="${esc('Открыть журнал: ' + label)}"
-          onclick="openActivityInterval(${from}, ${until}, ${Number(tokenId)}, ${u.key.id})"><i aria-hidden="true" style="--key-chart-height:${value / peak * 100}%"></i></button>`;
+          onclick="openActivityInterval(${from}, ${until}, ${Number(tokenId)}, ${u.key.id})">
+          <span class="key-chart-stack" aria-hidden="true" style="--key-chart-height:${value / peak * 100}%">
+            ${Object.entries(bin).filter(([, n]) => n > 0).map(([part, n]) => `<i data-part="${part}" style="flex-grow:${n}"></i>`).join('')}
+          </span></button>`;
       }).join('')}
     </div>
     <div class="key-chart-axis muted small">${marks.map((text) => `<span>${text}</span>`).join('')}</div>
@@ -1716,7 +1768,8 @@ function logErrorLabel(e) {
     no_active_tariff: 'Нет активного тарифа', timeout: 'Таймаут ответа',
     invalid_token: 'Недействительный токен', protocol_not_allowed: 'Протокол не разрешён',
     no_token: 'Не задан токен', recovery_pending: 'Ответ ещё восстанавливается',
-    upstream_error: 'Ошибка Напарника', invalid_request_error: 'Некорректный запрос',
+    upstream_error: 'Ошибка Напарника', upstream_connection: 'Не удалось подключиться к Напарнику',
+    bad_stream: 'Сбой потока SSE', invalid_request_error: 'Некорректный запрос',
   };
   const codes = { 401: 'Ошибка авторизации', 403: 'Доступ запрещён', 429: 'Лимит запросов', 502: 'Ошибка шлюза', 504: 'Таймаут ответа' };
   return Object.hasOwn(labels, e.error_type) ? labels[e.error_type] : codes[e.status] || e.error_type || 'Ошибка запроса';
@@ -1726,14 +1779,14 @@ function localLogTime(date, withSeconds = false) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, withSeconds ? 19 : 16);
 }
 
-function openActivityInterval(from, until, tokenId = 0, keyId = 0) {
+function openActivityInterval(from, until, tokenId = 0, keyId = 0, errorCause = '') {
   const start = new Date(from);
   // График использует исключительную верхнюю границу, а журнал — включительную.
   const end = new Date(new Date(until).getTime() - 1000);
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end < start) return;
   state.logFilter = {
     tokenId: tokenId ? String(tokenId) : '', keyId: keyId ? String(keyId) : '', protocol: '', statusGroup: '',
-    from: localLogTime(start, true), to: localLogTime(end, true),
+    errorCause, from: localLogTime(start, true), to: localLogTime(end, true),
     fromISO: start.toISOString(), toISO: end.toISOString(),
   };
   state.logOffset = 0;
@@ -1765,6 +1818,7 @@ function logQuery(extra) {
   if (f.tokenId) p.set('token_id', f.tokenId);
   if (f.protocol) p.set('protocol', f.protocol);
   if (f.statusGroup) p.set('status_group', f.statusGroup);
+  if (f.errorCause) p.set('error_cause', f.errorCause);
   if (f.from) p.set('from', f.fromISO || logFilterTime(f.from, false));
   if (f.to) p.set('to', f.toISO || logFilterTime(f.to, true));
   if (extra) Object.entries(extra).forEach(([k, v]) => p.set(k, String(v)));
@@ -1792,7 +1846,7 @@ function applyLogFilter() {
     toast('Дата «по» раньше даты «с»', true);
     return;
   }
-  state.logFilter = { tokenId, keyId: previous.keyId, protocol: ddValue('log-protocol'), statusGroup: ddValue('log-status'), from, to, fromISO, toISO };
+  state.logFilter = { tokenId, keyId: previous.keyId, protocol: ddValue('log-protocol'), statusGroup: ddValue('log-status'), errorCause: ddValue('log-cause'), from, to, fromISO, toISO };
   state.logOffset = 0;
   state.logSelected = null;
   go('logs');
@@ -1859,6 +1913,9 @@ async function renderLogs(main, revision) {
             { value: 'errors', label: 'Только ошибки' },
             { value: 'success', label: 'Успешные' },
           ], state.logFilter.statusGroup)}
+          ${ddHTML('log-cause', [{ value: '', label: 'Все причины' }].concat(
+            Object.entries(LOG_ERROR_CAUSES).map(([value, label]) => ({ value, label }))
+          ), state.logFilter.errorCause || '')}
           <label class="inline-label">с
             <input id="log-from" type="datetime-local" step="1" value="${esc(state.logFilter.from)}">
           </label>
@@ -2568,9 +2625,19 @@ async function renderSettings(main, revision) {
       <button type="button" class="console-link" onclick="go('alerts')">Каналы уведомлений</button>
     </section>
     <section class="card console-panel">
-      <h2>Хранение журнала ${infoBtn('Введите 0, чтобы очистить весь журнал. Удаление требует подтверждения.', 'Про хранение журнала')}</h2>
+      <h2>Хранение журнала ${infoBtn('Срок автоочистки 0 отключает удаление по расписанию. Ручная очистка работает отдельно. Если не сохранять текст, метрики новых запросов останутся в журнале, а старые записи не изменятся.', 'Про хранение журнала')}</h2>
       <div class="row log-tools">
-        <label class="inline-label">Записи старше <input id="log-days" type="number" min="0" max="3650" step="1" value="30"> дней</label>
+        <label class="inline-label">Автоочистка через
+          <input id="s_log_retention" type="number" min="0" max="3650" step="1" value="${s.log_retention_days ?? 0}"> дней
+        </label>
+        <label class="switch">
+          <input id="s_omit_request_text" type="checkbox" role="switch" ${s.omit_request_text ? 'checked' : ''}>
+          <span class="track" aria-hidden="true"><span class="knob"></span></span>
+          <span class="switch-label">Не сохранять текст новых запросов</span>
+        </label>
+      </div>
+      <div class="row log-tools">
+        <label class="inline-label">Удалить сейчас записи старше <input id="log-days" type="number" min="0" max="3650" step="1" value="30"> дней</label>
         ${iconBtn('trash', 'Удалить записи', 'purgeLogs()', 'danger')}
       </div>
     </section>
@@ -2869,6 +2936,8 @@ function readSettingsForm() {
       script_language: document.getElementById('s_comments_lang').value,
     },
     server_tool_rules: readServerToolRules(document.getElementById('s_tools')),
+    log_retention_days: document.getElementById('s_log_retention').valueAsNumber,
+    omit_request_text: document.getElementById('s_omit_request_text').checked,
   };
 }
 
@@ -2895,6 +2964,11 @@ async function saveSettings() {
   }
 
   const body = readSettingsForm();
+  const retention = document.getElementById('s_log_retention');
+  if (!Number.isInteger(body.log_retention_days) || !retention.checkValidity()) {
+    retention.focus();
+    return toast('Укажите срок хранения журнала от 0 до 3650 дней', true);
+  }
   const initial = state.settingsInitial;
   const revision = state.viewRevision;
   try {

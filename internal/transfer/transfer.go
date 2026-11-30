@@ -80,6 +80,8 @@ type Token struct {
 
 // Settings — настройки сервиса в том виде, в каком их видит админка.
 type Settings struct {
+	LogRetentionDays       *int                         `json:"log_retention_days,omitempty"`
+	OmitRequestText        *bool                        `json:"omit_request_text,omitempty"`
 	CollectServerToolStats *bool                        `json:"collect_server_tool_stats,omitempty"`
 	Conversation           *config.ConversationDefaults `json:"conversation_defaults,omitempty"`
 	ServerToolRules        config.ServerToolRules       `json:"server_tool_rules"`
@@ -148,6 +150,8 @@ func SettingsFrom(cfg *config.Config) Settings {
 		rules = config.ServerToolRules{}
 	}
 	return Settings{
+		LogRetentionDays:       &cfg.LogRetentionDays,
+		OmitRequestText:        &cfg.OmitRequestText,
 		CollectServerToolStats: &cfg.CollectServerToolStats,
 		Conversation:           &cfg.Conversation,
 		ServerToolRules:        rules,
@@ -173,6 +177,15 @@ func SettingsFrom(cfg *config.Config) Settings {
 // Apply переносит настройки в конфигурацию с проверкой значений: битый файл
 // не должен оставить сервис с неработающими таймаутами.
 func (s Settings) Apply(cfg *config.Config) error {
+	if s.LogRetentionDays != nil {
+		if err := config.ValidateLogRetentionDays(*s.LogRetentionDays); err != nil {
+			return err
+		}
+		cfg.LogRetentionDays = *s.LogRetentionDays
+	}
+	if s.OmitRequestText != nil {
+		cfg.OmitRequestText = *s.OmitRequestText
+	}
 	if s.CollectServerToolStats != nil {
 		cfg.CollectServerToolStats = *s.CollectServerToolStats
 	}

@@ -143,7 +143,36 @@ func (a *App) Start(ctx context.Context) error {
 	if err := a.Store.PurgeSessions(ctx, time.Now().Add(-2*cfg.SessionTTL.D())); err != nil {
 		a.Log.Warn("не удалось почистить старые сессии", "err", err)
 	}
-	return a.ApplyListeners(cfg.Listeners)
+	if err := a.ApplyListeners(cfg.Listeners); err != nil {
+		return err
+	}
+	go a.runLogRetention(ctx)
+	return nil
+}
+
+func (a *App) runLogRetention(ctx context.Context) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	days := -1
+	for {
+		cfg, changed := a.Cfg.Watch()
+		if cfg.LogRetentionDays != days {
+			days = cfg.LogRetentionDays
+			if days > 0 && ctx.Err() == nil {
+				cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+				if _, err := a.Store.PurgeLog(ctx, cutoff); err != nil && ctx.Err() == nil {
+					a.Log.Warn("не удалось выполнить автоочистку журнала", "err", err)
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			days = -1
+		case <-changed:
+		}
+	}
 }
 
 // withLogging пишет в лог каждый запрос шлюза.

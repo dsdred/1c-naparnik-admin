@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -49,6 +50,13 @@ func FromError(err error) *Error {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return &Error{Status: http.StatusGatewayTimeout, Code: "timeout", Message: "Напарник не ответил вовремя"}
+	}
+	var transport *url.Error
+	if errors.As(err, &transport) {
+		if transport.Timeout() {
+			return &Error{Status: http.StatusGatewayTimeout, Code: "timeout", Message: "Напарник не ответил вовремя"}
+		}
+		return &Error{Status: http.StatusBadGateway, Code: "upstream_connection", Message: "Не удалось подключиться к Напарнику"}
 	}
 	return &Error{Status: http.StatusInternalServerError, Code: "internal_error", Message: err.Error()}
 }

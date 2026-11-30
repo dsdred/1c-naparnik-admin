@@ -125,6 +125,7 @@ type Overview struct {
 	Keys           []KeyBrief `json:"keys"`
 	GatewayEnabled bool       `json:"gateway_enabled"`
 	store.LogActivity
+	Health store.GatewayHealth `json:"health"`
 }
 
 // KeyBrief — краткая карточка ключа для главного экрана.
@@ -149,7 +150,11 @@ func (p *Poller) Overview(ctx context.Context) (*Overview, error) {
 		return nil, err
 	}
 	_, gatewayEnabled := cfg.GatewayListener()
-	out := &Overview{GatewayEnabled: gatewayEnabled, LogActivity: activity}
+	health, err := p.store.RecentGatewayHealth(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	out := &Overview{GatewayEnabled: gatewayEnabled, LogActivity: activity, Health: health}
 	since := now.Add(-24 * time.Hour)
 	for _, k := range keys {
 		brief := KeyBrief{Key: k}

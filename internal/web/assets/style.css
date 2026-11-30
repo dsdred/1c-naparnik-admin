@@ -434,6 +434,9 @@ td.log-prompt { max-width: 380px; overflow: hidden; text-overflow: ellipsis; whi
 }
 .console-panel h2, .console-incidents h2 { margin: 0; }
 .console-incidents { margin-top: 20px; }
+.gateway-health { margin-top: 14px; }
+.gateway-health th:not(:first-child), .gateway-health td { text-align: right; white-space: nowrap; }
+.gateway-health tbody th { color: var(--text); text-transform: none; letter-spacing: normal; }
 .overview-activity {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -872,7 +875,7 @@ pre {
 }
 .key-usage-breakdown {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr));
   gap: 10px;
   padding-top: 12px;
   border-top: 1px solid var(--border-soft);
@@ -899,7 +902,13 @@ pre {
   display: flex; align-items: end; min-width: 0; padding: 0; border: 0;
   background: transparent; border-radius: 3px 3px 0 0; cursor: pointer;
 }
-.key-chart-plot i { width: 100%; height: var(--key-chart-height); background: var(--accent); border-radius: 3px 3px 0 0; }
+.key-chart-stack { display: flex; flex-direction: column-reverse; width: 100%; height: var(--key-chart-height); overflow: hidden; border-radius: 3px 3px 0 0; }
+.key-chart-stack i { flex-basis: 0; }
+.key-chart-label::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; background: var(--token-part); }
+.key-chart-stack i { background: var(--token-part); }
+.key-activity [data-part="cached"] { --token-part: var(--accent); }
+.key-activity [data-part="uncached"] { --token-part: var(--warn); }
+.key-activity [data-part="output"] { --token-part: var(--ok); }
 .key-chart-plot > button:hover, .key-chart-plot > button:focus-visible { background: var(--accent-soft); }
 .key-chart-plot > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .key-chart-axis { grid-column: 2; display: flex; justify-content: space-between; gap: 4px; }

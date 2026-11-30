@@ -227,6 +227,9 @@ func (h *Handler) logRequest(p *gateway.Principal, model string, status int, err
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
+		if h.Cfg != nil && h.Cfg.Snapshot().OmitRequestText {
+			entry.Prompt = ""
+		}
 		if err := h.Store.LogRequest(ctx, entry); err != nil && h.Log != nil {
 			h.Log.Warn("не удалось записать журнал запроса", "err", err)
 		}
