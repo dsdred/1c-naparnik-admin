@@ -735,9 +735,14 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 // статус, окно «от/до». Один разбор на список и выгрузку — иначе фильтры в них
 // разъезжаются.
 func parseLogFilter(q url.Values) (store.LogFilter, error) {
-	f := store.LogFilter{Protocol: q.Get("protocol"), StatusGroup: q.Get("status_group"), ErrorCause: q.Get("error_cause")}
+	f := store.LogFilter{Protocol: q.Get("protocol"), StatusGroup: q.Get("status_group"), ErrorCause: q.Get("error_cause"), TraceGroup: q.Get("trace_group")}
 	if !store.ValidLogErrorCause(f.ErrorCause) {
 		return f, errors.New("Неизвестная причина ошибки")
+	}
+	switch f.TraceGroup {
+	case "", "queue", "recovery":
+	default:
+		return f, errors.New("Неизвестная группа этапов запроса")
 	}
 	switch f.StatusGroup {
 	case "", "errors", "success":

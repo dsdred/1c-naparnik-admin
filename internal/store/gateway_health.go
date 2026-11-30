@@ -15,6 +15,13 @@ const logErrorCause = `CASE
 	WHEN error_type IN ('upstream_error','upstream_connection','bad_response','connection','llm','database') OR status IN (502,503) THEN 'upstream'
 	ELSE 'other' END`
 
+const (
+	logTraceJSON     = `CASE WHEN json_valid(trace_json) THEN trace_json ELSE '{}' END`
+	logTraceQueue    = `json_extract(` + logTraceJSON + `,'$.queue_ms')`
+	logTraceDialog   = `COALESCE(json_extract(` + logTraceJSON + `,'$.dialog'),'')`
+	logTraceRecovery = `(` + logTraceDialog + `='recovered' OR error_type='recovery_pending')`
+)
+
 func ValidLogErrorCause(cause string) bool {
 	switch cause {
 	case "", "stream", "recovery", "limit", "timeout", "upstream", "other":
@@ -47,18 +54,11 @@ func (s *Store) RecentGatewayHealth(ctx context.Context, now time.Time) (Gateway
 		Day:  GatewayHealthWindow{From: until.Add(-24 * time.Hour), Until: until, Errors: map[string]int{}},
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		WITH activity AS (
-			SELECT ts>=? AS recent, status, error_type, `+logErrorCause+` AS cause,
-				CASE WHEN json_valid(trace_json) THEN trace_json ELSE '{}' END AS trace
-			FROM request_log WHERE ts>=? AND ts<?
-		), measured AS (
-			SELECT recent, status, error_type, cause, json_extract(trace,'$.queue_ms') AS queue_ms,
-				COALESCE(json_extract(trace,'$.dialog'),'') AS dialog
-			FROM activity
-		)
-		SELECT recent, cause, COUNT(*), COALESCE(SUM(queue_ms),0), COUNT(queue_ms),
-			SUM(dialog='recovered' OR error_type='recovery_pending'), SUM(dialog='recovered' AND status<400)
-		FROM measured GROUP BY recent,cause`, out.Hour.From.Unix(), out.Day.From.Unix(), until.Unix())
+		SELECT ts>=? AS recent, `+logErrorCause+` AS cause, COUNT(*),
+			COALESCE(SUM(`+logTraceQueue+`),0), COUNT(`+logTraceQueue+`),
+			SUM(`+logTraceRecovery+`), SUM(`+logTraceDialog+`='recovered' AND status<400)
+		FROM request_log WHERE ts>=? AND ts<? GROUP BY recent,cause`,
+		out.Hour.From.Unix(), out.Day.From.Unix(), until.Unix())
 	if err != nil {
 		return out, err
 	}

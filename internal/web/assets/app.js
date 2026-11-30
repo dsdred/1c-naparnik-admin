@@ -644,8 +644,8 @@ async function renderOverview(main, revision = state.viewRevision) {
         <div class="row card-head"><h2>Лимиты ключей</h2><span class="spacer"></span><button class="btn ghost" onclick="go('keys')">${keys.length ? 'Все ключи' : 'Добавить ключ'}</button></div>
         ${keys.length ? keys.slice(0, 3).map(overviewBudget).join('') : '<p class="muted">Ключей пока нет.</p>'}
       </section>
+      ${gatewayHealthHTML(ov.health)}
     </div>
-    ${gatewayHealthHTML(ov.health)}
     <section class="console-incidents">
       <div class="row card-head"><h2>Последние ошибки</h2><span class="spacer"></span><button class="btn ghost" onclick="openErrorJournal()">Все ошибки</button></div>
       ${state.overviewErrors.length ? `
@@ -666,26 +666,32 @@ const LOG_ERROR_CAUSES = {
   other: 'Прочие ошибки',
 };
 
+const LOG_TRACE_GROUPS = { queue: 'С замером очереди', recovery: 'Попытки восстановления' };
+
 function gatewayHealthHTML(health) {
   if (!health) return '';
   const { hour, day } = health;
-  const windows = [hour, day];
-  const cells = (value) => windows.map((window) => `<td>${value(window)}</td>`).join('');
   const recovery = (window) => window.recovery_attempts
     ? `${fmtNum(window.recovered)} из ${fmtNum(window.recovery_attempts)} · ${fmtPct(window.recovered / window.recovery_attempts * 100)}`
     : '—';
+  const rows = [
+    { label: 'Запросы', value: w => fmtNum(w.requests) },
+    { label: 'Среднее ожидание в очереди', value: w => w.queue_samples ? fmtLogLatency(Math.round(w.queue_ms / w.queue_samples)) : '—', trace: 'queue' },
+    { label: 'Восстановленные ответы', value: recovery, trace: 'recovery' },
+    ...Object.entries(LOG_ERROR_CAUSES).map(([cause, label]) => ({ label, cause, value: w => fmtNum(w.errors[cause] || 0) })),
+  ];
+  const link = (row, window, period, text) => `<button type="button" class="console-link"
+    data-cause="${row.cause || ''}" data-trace="${row.trace || ''}" data-from="${esc(window.from)}" data-until="${esc(window.until)}"
+    aria-label="${esc('Открыть журнал: ' + row.label + ' ' + period)}"
+    onclick="openActivityInterval(this.dataset.from, this.dataset.until, 0, 0, this.dataset.cause, this.dataset.trace)">${esc(text)}</button>`;
   return `<section class="card console-panel gateway-health">
-    <h2>Здоровье шлюза ${infoBtn('Сводка по журналу. Очередь усредняется по запросам с замером. Доля восстановления считается по попыткам с отметкой о восстановлении или ожидании восстановления.', 'Как рассчитано здоровье шлюза')}</h2>
+    <h2>Здоровье шлюза ${infoBtn('Число открывает журнал за выбранный период, название строки — за сутки. Очередь усредняется по запросам с замером. Доля восстановления считается по попыткам с отметкой о восстановлении или ожидании восстановления.', 'Как рассчитано здоровье шлюза')}</h2>
     <div class="console-table-scroll"><table aria-label="Здоровье шлюза">
       <thead><tr><th>Показатель</th><th>Последний час</th><th>Последние сутки</th></tr></thead>
       <tbody>
-        <tr><th scope="row">Запросы</th>${cells(w => fmtNum(w.requests))}</tr>
-        <tr><th scope="row">Среднее ожидание в очереди</th>${cells(w => w.queue_samples ? fmtLogLatency(Math.round(w.queue_ms / w.queue_samples)) : '—')}</tr>
-        <tr><th scope="row">Восстановленные ответы</th>${cells(recovery)}</tr>
-        ${Object.entries(LOG_ERROR_CAUSES).map(([cause, label]) => `<tr><th scope="row">${esc(label)}</th>
-          ${cells(w => w.errors[cause] ? `<button type="button" class="console-link" data-cause="${cause}" data-from="${esc(w.from)}" data-until="${esc(w.until)}"
-            aria-label="${esc(label + ': ' + fmtNum(w.errors[cause]) + ' · открыть журнал')}"
-            onclick="openActivityInterval(this.dataset.from, this.dataset.until, 0, 0, this.dataset.cause)">${fmtNum(w.errors[cause])}</button>` : '0')}</tr>`).join('')}
+        ${rows.map(row => `<tr><th scope="row">${link(row, day, 'за сутки', row.label)}</th>
+          <td>${link(row, hour, 'за последний час', row.value(hour))}</td>
+          <td>${link(row, day, 'за сутки', row.value(day))}</td></tr>`).join('')}
       </tbody>
     </table></div>
   </section>`;
@@ -1779,14 +1785,14 @@ function localLogTime(date, withSeconds = false) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, withSeconds ? 19 : 16);
 }
 
-function openActivityInterval(from, until, tokenId = 0, keyId = 0, errorCause = '') {
+function openActivityInterval(from, until, tokenId = 0, keyId = 0, errorCause = '', traceGroup = '') {
   const start = new Date(from);
   // График использует исключительную верхнюю границу, а журнал — включительную.
   const end = new Date(new Date(until).getTime() - 1000);
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end < start) return;
   state.logFilter = {
     tokenId: tokenId ? String(tokenId) : '', keyId: keyId ? String(keyId) : '', protocol: '', statusGroup: '',
-    errorCause, from: localLogTime(start, true), to: localLogTime(end, true),
+    errorCause, traceGroup, from: localLogTime(start, true), to: localLogTime(end, true),
     fromISO: start.toISOString(), toISO: end.toISOString(),
   };
   state.logOffset = 0;
@@ -1819,6 +1825,7 @@ function logQuery(extra) {
   if (f.protocol) p.set('protocol', f.protocol);
   if (f.statusGroup) p.set('status_group', f.statusGroup);
   if (f.errorCause) p.set('error_cause', f.errorCause);
+  if (f.traceGroup) p.set('trace_group', f.traceGroup);
   if (f.from) p.set('from', f.fromISO || logFilterTime(f.from, false));
   if (f.to) p.set('to', f.toISO || logFilterTime(f.to, true));
   if (extra) Object.entries(extra).forEach(([k, v]) => p.set(k, String(v)));
@@ -1846,7 +1853,10 @@ function applyLogFilter() {
     toast('Дата «по» раньше даты «с»', true);
     return;
   }
-  state.logFilter = { tokenId, keyId: previous.keyId, protocol: ddValue('log-protocol'), statusGroup: ddValue('log-status'), errorCause: ddValue('log-cause'), from, to, fromISO, toISO };
+  state.logFilter = {
+    tokenId, keyId: previous.keyId, protocol: ddValue('log-protocol'), statusGroup: ddValue('log-status'),
+    errorCause: ddValue('log-cause'), traceGroup: ddValue('log-trace'), from, to, fromISO, toISO,
+  };
   state.logOffset = 0;
   state.logSelected = null;
   go('logs');
@@ -1916,6 +1926,9 @@ async function renderLogs(main, revision) {
           ${ddHTML('log-cause', [{ value: '', label: 'Все причины' }].concat(
             Object.entries(LOG_ERROR_CAUSES).map(([value, label]) => ({ value, label }))
           ), state.logFilter.errorCause || '')}
+          ${state.logFilter.traceGroup ? ddHTML('log-trace', [{ value: '', label: 'Все записи' }].concat(
+            Object.entries(LOG_TRACE_GROUPS).map(([value, label]) => ({ value, label }))
+          ), state.logFilter.traceGroup) : ''}
           <label class="inline-label">с
             <input id="log-from" type="datetime-local" step="1" value="${esc(state.logFilter.from)}">
           </label>
@@ -2625,15 +2638,17 @@ async function renderSettings(main, revision) {
       <button type="button" class="console-link" onclick="go('alerts')">Каналы уведомлений</button>
     </section>
     <section class="card console-panel">
-      <h2>Хранение журнала ${infoBtn('Срок автоочистки 0 отключает удаление по расписанию. Ручная очистка работает отдельно. Если не сохранять текст, метрики новых запросов останутся в журнале, а старые записи не изменятся.', 'Про хранение журнала')}</h2>
+      <div class="card-head">
+        <h2>Хранение журнала ${infoBtn('Срок автоочистки 0 отключает удаление по расписанию. Ручная очистка работает отдельно. Если не сохранять текст, метрики новых запросов останутся в журнале, а старые записи не изменятся.', 'Про хранение журнала')}</h2>
+        <label class="switch" title="Хранить метрики новых запросов без текста">
+          <input id="s_omit_request_text" type="checkbox" role="switch" aria-label="Без текста новых запросов" ${s.omit_request_text ? 'checked' : ''}>
+          <span class="track" aria-hidden="true"><span class="knob"></span></span>
+          <span class="switch-label">Без текста</span>
+        </label>
+      </div>
       <div class="row log-tools">
         <label class="inline-label">Автоочистка через
           <input id="s_log_retention" type="number" min="0" max="3650" step="1" value="${s.log_retention_days ?? 0}"> дней
-        </label>
-        <label class="switch">
-          <input id="s_omit_request_text" type="checkbox" role="switch" ${s.omit_request_text ? 'checked' : ''}>
-          <span class="track" aria-hidden="true"><span class="knob"></span></span>
-          <span class="switch-label">Не сохранять текст новых запросов</span>
         </label>
       </div>
       <div class="row log-tools">

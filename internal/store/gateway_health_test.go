@@ -40,6 +40,20 @@ func TestGatewayHealthMatchesJournalAndTokenSeries(t *testing.T) {
 	if err != nil || len(rows) != 1 || count != health.Hour.Errors["stream"] || rows[0].ErrorType != "bad_stream" {
 		t.Fatalf("filtered journal: %+v, %d, %v", rows, count, err)
 	}
+	for _, filter := range []struct {
+		group string
+		count int
+	}{
+		{group: "queue", count: health.Hour.QueueSamples},
+		{group: "recovery", count: health.Hour.RecoveryAttempts},
+	} {
+		rows, count, err := st.QueryLog(ctx, LogFilter{
+			Since: health.Hour.From, Until: health.Hour.Until.Add(-time.Second), TraceGroup: filter.group,
+		})
+		if err != nil || count != filter.count || len(rows) != count {
+			t.Fatalf("journal filtered by %s: %+v, count %d, error %v", filter.group, rows, count, err)
+		}
+	}
 	series, err := st.SeriesByHour(ctx, 1, 2, health.Hour.From, health.Hour.Until)
 	if err != nil || len(series) != 1 {
 		t.Fatalf("series: %+v, %v", series, err)

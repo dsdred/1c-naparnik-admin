@@ -957,6 +957,7 @@ type LogFilter struct {
 	Status      int
 	StatusGroup string
 	ErrorCause  string
+	TraceGroup  string
 	Since       time.Time
 	Until       time.Time
 	Limit       int
@@ -994,6 +995,12 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 	if f.ErrorCause != "" {
 		where += " AND (" + logErrorCause + ")=?"
 		args = append(args, f.ErrorCause)
+	}
+	switch f.TraceGroup {
+	case "queue":
+		where += " AND " + logTraceQueue + " IS NOT NULL"
+	case "recovery":
+		where += " AND " + logTraceRecovery
 	}
 	if !f.Since.IsZero() {
 		where += " AND ts>=?"

@@ -434,7 +434,7 @@ td.log-prompt { max-width: 380px; overflow: hidden; text-overflow: ellipsis; whi
 }
 .console-panel h2, .console-incidents h2 { margin: 0; }
 .console-incidents { margin-top: 20px; }
-.gateway-health { margin-top: 14px; }
+.gateway-health { grid-column: 1 / -1; }
 .gateway-health th:not(:first-child), .gateway-health td { text-align: right; white-space: nowrap; }
 .gateway-health tbody th { color: var(--text); text-transform: none; letter-spacing: normal; }
 .overview-activity {
@@ -474,6 +474,8 @@ button.console-link {
   overflow-wrap: anywhere;
 }
 button.console-link:hover { color: var(--accent); }
+.gateway-health button.console-link { display: block; width: 100%; text-align: inherit; text-decoration: none; }
+.gateway-health button.console-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
 .console-table-scroll { overflow-x: auto; }
 .console-table-scroll table { min-width: 650px; }
 .console-entity-table { container: entity-list / inline-size; overflow: visible; }
