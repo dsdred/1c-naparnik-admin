@@ -28,7 +28,7 @@
 
 | Протокол | Эндпоинт | Клиенты |
 |---|---|---|
-| OpenAI Chat Completions | `POST /v1/chat/completions`, `GET /v1/models` | Cline, Kilo Code, Continue, Zed, JetBrains AI, ZCode, [Qoder](docs/ide-setup.md#qoder-ide) |
+| OpenAI Chat Completions | `POST /v1/chat/completions`, `GET /v1/models` | Cline, Kilo Code, Continue, Zed, JetBrains AI, ZCode, [Qoder](docs/ide-setup.md#qoder-ide), [Grok Build](docs/ide-setup.md#grok-build) |
 | OpenAI Responses | `POST /v1/responses` | Codex CLI и другие клиенты нового формата |
 | Anthropic Messages | `POST /v1/messages` | Claude Code, DeepSeek Harness |
 | Gemini | `POST /v1beta/models/{model}:generateContent` и `:streamGenerateContent` | Gemini CLI |
@@ -63,7 +63,7 @@
 
 **Интерфейс админки.** Переключатель темы находится в правом верхнем углу рядом с выходом. Браузер запоминает выбранную тему. На узких экранах навигация сворачивается в меню, а списки ключей, токенов и сессий переходят в компактные карточки, когда таблице не хватает места.
 
-**Подключение**: мастер подключения. Сверху плитки клиентов с отметкой «Проверено» / «Не проверено» — Cline, Kilo Code, Continue, Zed, JetBrains AI Assistant, Qoder, Claude Code, DSH (DeepSeek Harness), Codex CLI, Gemini CLI, OpenCode, ZCode и проверка через curl. Выбираете плитку, токен и адрес шлюза — внизу собирается готовая инструкция с реальным значением токена и копируется одной кнопкой. Если у токена ограничен протокол, мастер предупредит о несовпадении с выбранным клиентом.
+**Подключение**: мастер подключения. Сверху плитки клиентов с отметкой «Проверено» / «Не проверено» — Cline, Kilo Code, Continue, Zed, JetBrains AI Assistant, Qoder, Claude Code, DSH (DeepSeek Harness), Codex CLI, Grok Build, Gemini CLI, OpenCode, ZCode и проверка через curl. Выберите плитку, токен и адрес шлюза. Мастер соберёт инструкцию для выбранного клиента, которую можно скопировать одной кнопкой. Если у токена ограничен протокол, мастер предупредит о несовпадении с выбранным клиентом.
 
 **Настройки**: ID модели для подключения, режим потока, порог авто-компактизации, TTL сессии, таймаут запроса, период опроса бюджета, пороги алертов и webhook. Длительности вводятся числом с единицей (`30s`, `5m`, `2h`) — формат подсказан в интерфейсе и проверяется и на клиенте, и на сервере.
 

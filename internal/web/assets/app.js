@@ -3234,6 +3234,25 @@ $env:NAPARNIK_API_KEY = [System.Net.NetworkCredential]::new('', $token).Password
 codex -m ${c.model} -c 'model_provider="naparnik"'`,
   },
   {
+    id: 'grok',
+    name: 'Grok Build',
+    note: '~/.grok/config.toml',
+    verified: true,
+    proto: 'openai',
+    text: (c) => `# ~/.grok/config.toml
+[model.naparnik]
+name = "Напарник"
+model = "${c.model}"
+base_url = "${c.openai_url}"
+api_backend = "chat_completions"
+env_key = "NAPARNIK_API_KEY"
+
+# Выполните в PowerShell отдельно от файла config.toml
+# $token = Read-Host 'Токен Напарника' -AsSecureString
+# $env:NAPARNIK_API_KEY = [System.Net.NetworkCredential]::new('', $token).Password
+# grok -m naparnik`,
+  },
+  {
     id: 'gemini',
     name: 'Gemini CLI',
     note: 'переменные окружения',

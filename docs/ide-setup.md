@@ -15,6 +15,7 @@
 | Claude Code | Не проверено |
 | DSH (DeepSeek Harness) | Проверено |
 | Codex CLI | Проверено |
+| Grok Build | Проверено |
 | Gemini CLI | Не проверено |
 | OpenCode | Проверено |
 | ZCode | Проверено |
@@ -102,6 +103,31 @@ codex -m naparnik -c 'model_provider="naparnik"'
 
 - `Missing environment variable: NAPARNIK_API_KEY` — токен не попал в это окно: запустите `Read-Host` и Codex в одном терминале.
 - `Model metadata for naparnik not found` — CLI использует запасные метаданные; если модель отвечает, работать можно.
+
+## Grok Build
+
+Подключение через OpenAI Chat Completions проверено в терминальном Grok Build на Windows. Клиент получил текстовый ответ от Напарника.
+
+В мастере **«Подключение → Grok Build»** выберите слушатель и токен с доступом к OpenAI Chat Completions или без ограничения протокола. Добавьте модель в `%USERPROFILE%\.grok\config.toml` (`~/.grok/config.toml` на Linux и macOS). Если файла ещё нет, создайте его.
+
+```toml
+[model.naparnik]
+name = "Напарник"
+model = "naparnik"
+base_url = "http://127.0.0.1:47831/v1"
+api_backend = "chat_completions"
+env_key = "NAPARNIK_API_KEY"
+```
+
+Возьмите адрес шлюза и ID модели из мастера. В том же окне PowerShell, где будете запускать Grok, введите токен при появлении приглашения.
+
+```powershell
+$token = Read-Host 'Токен Напарника' -AsSecureString
+$env:NAPARNIK_API_KEY = [System.Net.NetworkCredential]::new('', $token).Password
+grok -m naparnik
+```
+
+[Документация Grok Build по пользовательским моделям](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/11-custom-models.md#configuring-custom-models)
 
 ## Gemini CLI
 
