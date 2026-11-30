@@ -32,6 +32,8 @@ jobs:
   container:
     runs-on: ubuntu-latest
     env:
+      NAPARNIK_IMAGE: naparnik-admin
+      NAPARNIK_VERSION: ci
       NAPARNIK_ADMIN_UPSTREAM: http://127.0.0.1:1
     steps:
       - uses: actions/checkout@v4
@@ -45,8 +47,8 @@ jobs:
           cookies="$RUNNER_TEMP/naparnik-cookies"
           api() { curl -fsS -c "$cookies" -b "$cookies" -H 'X-Requested-With: compose-test' -H 'Content-Type: application/json' "$@"; }
 
-          compose build
-          compose up -d --wait --wait-timeout 60
+          docker build --build-arg "VERSION=$NAPARNIK_VERSION" -t "$NAPARNIK_IMAGE:$NAPARNIK_VERSION" .
+          compose up -d --pull never --wait --wait-timeout 60
           test "$(compose exec -T naparnik-admin id -u)" = 10001
           curl -fsS "$gateway/healthz" | jq -e '.status == "ok"'
           compose exec -T naparnik-admin wget -qO- http://127.0.0.1:47835/metrics | awk '/^naparnik_admin_up 1$/{ok=1} END{exit !ok}'
@@ -65,7 +67,7 @@ jobs:
           done
           api "$admin/api/logs" | jq -e '.total == 1'
 
-          compose up -d --force-recreate --no-build --wait --wait-timeout 60
+          compose up -d --force-recreate --pull never --wait --wait-timeout 60
           api "$admin/api/keys" | jq -e 'any(.[]; .name == "compose key")'
           api "$admin/api/tokens" | jq -e 'any(.[]; .name == "compose token")'
           api "$admin/api/logs" | jq -e '.total == 1'

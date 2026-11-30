@@ -77,13 +77,10 @@ cp config.example.yaml config.yaml
 
 ### Docker Compose
 
-Чтобы собрать локальный образ из исходников релиза 1.9.1:
+Для запуска достаточно Docker Compose и файла `compose.example.yaml`. По умолчанию Compose скачивает готовый образ `ghcr.io/dsdred/1c-naparnik-admin:latest` для Linux amd64 или arm64.
 
 ```bash
-git clone --branch v1.9.1 https://github.com/dsdred/1c-naparnik-admin.git
-cd 1c-naparnik-admin
-docker compose -f compose.example.yaml build
-docker compose -f compose.example.yaml up -d
+docker compose -f compose.example.yaml up -d --pull always
 curl -fsS http://127.0.0.1:47851/healthz
 ```
 
@@ -91,7 +88,15 @@ curl -fsS http://127.0.0.1:47851/healthz
 
 - **Доступ IDE из локальной сети.** Задайте `NAPARNIK_GATEWAY_BIND` равным LAN-адресу хоста, а `NAPARNIK_CONNECT_HOST` — его DNS-имени или IPv4-адресу, который доступен IDE. Запустите контейнер заново через `docker compose -f compose.example.yaml up -d`. Мастер подключения будет подставлять этот адрес в инструкции. Порт админки остаётся привязан к `127.0.0.1` на хосте.
 - **Prometheus.** Метрики доступны на `naparnik-admin:47835` контейнерам в той же сети Compose. Чтобы собрать их с хоста, добавьте в `ports` строку `"127.0.0.1:47835:47835"`.
-- **Данные и обновление.** Том `naparnik-data` хранит SQLite, мастер-ключ, журнал и рабочий `config.yaml`. Настройки сохраняются из админки. Чтобы обновиться, перейдите на нужный Git-тег, задайте `NAPARNIK_VERSION` для тега локального образа и повторите команды сборки и запуска в том же проекте Compose. Том сохраняется при обычном `down`. Команда `down --volumes` удаляет его вместе с данными.
+- **Версия образа.** `latest` указывает на последний стабильный релиз. Для воспроизводимого развёртывания задайте в файле `.env` версию без префикса `v`, например `NAPARNIK_VERSION=1.9.1`. Предварительные релизы доступны по точному тегу, например `NAPARNIK_VERSION=1.10.0-rc.1`, после его публикации.
+- **Данные и обновление.** Том `naparnik-data` хранит SQLite, мастер-ключ, журнал и рабочий `config.yaml`. Для обновления повторите `docker compose -f compose.example.yaml up -d --pull always` в том же проекте Compose. При закреплённой версии сначала измените `NAPARNIK_VERSION`. Том сохраняется при обычном `down`. Команда `down --volumes` удаляет его вместе с данными.
+
+Для локальной сборки из исходников можно указать собственное имя и тег образа.
+
+```bash
+docker build -t naparnik-admin:dev .
+NAPARNIK_IMAGE=naparnik-admin NAPARNIK_VERSION=dev docker compose -f compose.example.yaml up -d --pull never
+```
 
 Если том уже создан с прежними портами, обновите адреса слушателей в сохранённом `/data/config.yaml` перед пересозданием контейнера. Если меняете порт или схему шлюза, сопоставьте их с `ports` и `healthcheck` в Compose. Файлы сертификатов для HTTPS должны быть доступны внутри контейнера пользователю с UID 10001.
 
@@ -350,6 +355,8 @@ make icon    # иконка и версия в EXE (нужен go-winres)
 отдельные Windows `.exe` и общий файл `SHA256SUMS` попадут в новый каталог
 `dist/`. Другой новый каталог можно
 указать через `OUT`. В архивы Linux и macOS входят шаблоны служб из `deploy/`.
+
+GitHub Actions публикует контейнер в GHCR при публикации релиза. Для уже выпущенного релиза запустите **Publish Docker image** вручную из `main` и укажите Git-тег, например `v1.9.1`. После первой публикации владелец переводит пакет в **Public** в настройках GitHub Packages, чтобы Compose мог скачивать его без входа в реестр.
 
 ## Лицензия
 
