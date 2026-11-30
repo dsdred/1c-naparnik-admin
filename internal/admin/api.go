@@ -26,17 +26,18 @@ import (
 
 // Server — HTTP-слой админки.
 type Server struct {
-	CompactSession   func(context.Context, gateway.SessionCompactRequest) (gateway.SessionCompactResult, error)
-	ResetSession     func(context.Context, int64, string, string) error
-	ResetAllSessions func(context.Context) (int64, error)
-	Store            *store.Store
-	Cipher           *secrets.Cipher
-	Monitor          *monitor.Poller
-	Upstream         *naparnik.Client
-	Cfg              *config.Runtime
-	Log              *slog.Logger
-	Auth             *Auth
-	ApplyListeners   func([]config.Listener, func() error) error
+	ChangeConversation func(context.Context, gateway.SessionConversationChange, string) (string, error)
+	CompactSession     func(context.Context, gateway.SessionCompactRequest) (gateway.SessionCompactResult, error)
+	ResetSession       func(context.Context, int64, string, string) error
+	ResetAllSessions   func(context.Context) (int64, error)
+	Store              *store.Store
+	Cipher             *secrets.Cipher
+	Monitor            *monitor.Poller
+	Upstream           *naparnik.Client
+	Cfg                *config.Runtime
+	Log                *slog.Logger
+	Auth               *Auth
+	ApplyListeners     func([]config.Listener, func() error) error
 }
 
 // Handler собирает маршруты админки.
@@ -67,6 +68,9 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("GET /api/sessions/conversation", s.sessionConversation)
+	mux.HandleFunc("POST /api/sessions/conversation/title", s.changeSessionConversation)
+	mux.HandleFunc("PUT /api/sessions/conversation/title", s.changeSessionConversation)
+	mux.HandleFunc("DELETE /api/sessions/conversation", s.changeSessionConversation)
 	mux.HandleFunc("POST /api/sessions/conversation/compact", s.compactSessionConversation)
 	mux.HandleFunc("DELETE /api/sessions", s.deleteSession)
 	mux.HandleFunc("DELETE /api/sessions/all", s.deleteAllSessions)

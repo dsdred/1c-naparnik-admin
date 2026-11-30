@@ -528,16 +528,18 @@ button.console-client:hover, button.console-client[aria-pressed="true"] {
 .server-tools-section[open] > summary { margin-bottom: 10px; }
 .server-tool-rules { display: grid; }
 .server-tool-rule {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 9.5rem); align-items: center;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   gap: 6px 10px; padding: 7px 0; border-top: 1px solid var(--border-soft);
 }
 .server-tool-name { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; }
 .server-tool-name label, .server-tool-help code { overflow-wrap: anywhere; }
 .server-tool-name .info-btn { margin-left: 0; }
-.server-tool-rule select { width: 100%; margin: 0; }
+.server-tool-switch { min-width: 120px; }
 .server-tool-help { grid-column: 1 / -1; padding: 8px 10px; background: var(--panel); border-radius: var(--radius-sm); }
 .server-tool-help p { margin: 0; }
 .server-tool-help p + p { margin-top: 5px; }
+.server-tool-help [data-reset-tool-rule] { margin-top: 5px; }
+.server-tool-help [data-reset-tool-rule][hidden] { display: none; }
 .tool-stats-filters select, .tool-stats-filters input { width: auto; max-width: 100%; margin: 0; }
 .tool-stats-table th, .tool-stats-table td { text-align: right; }
 .tool-stats-table th:first-child, .tool-stats-table td:first-child { text-align: left; overflow-wrap: anywhere; }
@@ -1048,9 +1050,11 @@ pre {
 .conversation-message-head time { margin-inline-start: auto; }
 .conversation-message-ids { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 .conversation-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.conversation-compact { border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 10px 12px; }
-.conversation-compact summary { cursor: pointer; font-weight: 600; }
-.conversation-compact form { display: grid; gap: 10px; margin-top: 10px; }
+:is(.conversation-compact, .conversation-actions) { border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 10px 12px; }
+:is(.conversation-compact, .conversation-actions) summary { cursor: pointer; font-weight: 600; }
+:is(.conversation-compact, .conversation-actions) form { display: grid; gap: 10px; margin-top: 10px; }
+.conversation-actions [data-refresh-conversation] { justify-self: start; }
+.conversation-actions [data-refresh-conversation][hidden] { display: none; }
 .conversation-compact form :is(p, dl) { margin: 0; }
 .conversation-compact button { justify-self: start; }
 .conversation-compact [data-compact-result] dl { margin-top: 7px; }

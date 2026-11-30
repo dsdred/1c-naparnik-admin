@@ -1436,6 +1436,21 @@ async function openSessionConversation(session, name, opener) {
         ${session.branch_context ? `<div><dt>Контекст ветки</dt><dd>${branchContextHTML(session.branch_context)}</dd></div>` : ''}
       </dl>
       ${data.recovery_pending ? '<p class="small muted">После обрыва потока восстановление сессии ещё не завершено.</p>' : ''}
+      ${!data.recovery_pending ? `<details class="conversation-actions">
+        <summary>Управление диалогом</summary>
+        <form>
+          <label>Название диалога
+            <input name="title" value="${esc(data.title)}" required>
+          </label>
+          <div class="row">
+            <button type="submit" class="btn primary">Сохранить название</button>
+            <button type="button" class="btn ghost" data-generate-title>Сгенерировать название</button>
+            <button type="button" class="btn danger" data-delete-conversation>Удалить диалог в 1С</button>
+          </div>
+          <div data-conversation-result role="status" hidden></div>
+          <button type="button" class="btn ghost" data-refresh-conversation hidden>Обновить карточку</button>
+        </form>
+      </details>` : ''}
       ${!data.recovery_pending && data.history.total ? `<details class="conversation-compact">
         <summary>Сжать контекст</summary>
         <form>
@@ -1457,6 +1472,8 @@ async function openSessionConversation(session, name, opener) {
       event.preventDefault();
       compactSessionConversation(compactForm, session, data.uuid);
     });
+    const actions = body.querySelector('.conversation-actions form');
+    if (actions) bindConversationActions(actions, wrap, session, data, name, opener);
     const history = body.querySelector('.conversation-history');
     const tabs = [...body.querySelectorAll('[data-conversation-view]')];
     const show = (view) => {
@@ -1475,6 +1492,100 @@ async function openSessionConversation(session, name, opener) {
       body.firstElementChild.textContent = error.message;
     }
   }
+}
+
+function conversationTitleDraft(data) {
+  // The upstream history also stores IDE instructions and replayed tool results as user messages.
+  const injectedContext = /^(?:\[Системные инструкции\]|Результат инструмента\s|<(?:system-reminder|important_rules|environment_context)(?:\s|>))/i;
+  const connectivityCheck = /^(?:ping|pong|пинг|понг|test|тест|проверка связи|проверка подключения|hello|hi|привет|здравствуйте|ok|ок)[.!?…]*$/i;
+  for (const view of [data.branch, data.history]) {
+    for (const message of view.messages) {
+      if (message.role !== 'user' || !message.text) continue;
+      const text = message.text.replace(/\s+/g, ' ').trim();
+      if (!text || injectedContext.test(text) || connectivityCheck.test(text)) continue;
+      const chars = Array.from(text);
+      return chars.length <= 72 ? text : chars.slice(0, 71).join('').trimEnd() + '…';
+    }
+  }
+  return '';
+}
+
+function bindConversationActions(form, wrap, session, data, name, opener) {
+  const base = '/api/sessions/conversation';
+  const ref = { token_id: session.token_id, protocol: session.protocol, session_id: session.session_id, conversation: data.uuid };
+  const heading = wrap.querySelector('h2');
+  const field = form.elements.title;
+  const output = form.querySelector('[data-conversation-result]');
+  const refresh = form.querySelector('[data-refresh-conversation]');
+  const controls = Array.from(form.elements);
+  let working = false;
+  async function perform(method, path, body, pending) {
+    if (working || !form.isConnected) return;
+    working = true;
+    controls.forEach((control) => { control.disabled = true; });
+    refresh.hidden = true;
+    output.hidden = false;
+    output.classList.remove('error');
+    output.textContent = pending;
+    const finishDelete = (message) => {
+      if (wrap.isConnected) wrap.closeDialog();
+      toast(message);
+      if (state.view === 'sessions') go('sessions');
+    };
+    try {
+      const result = await api(path, { method, body });
+      if (method === 'DELETE') {
+        finishDelete('Диалог удалён в 1С');
+      } else if (form.isConnected) {
+        data.title = field.value = result.title;
+        heading.textContent = result.title || 'Диалог 1С:Напарника';
+        output.textContent = 'Название обновлено';
+      }
+    } catch (error) {
+      if (method === 'DELETE' && error.status === 404) {
+        finishDelete(error.message);
+      } else if (form.isConnected) {
+        if (method === 'POST' && error.status === 424 && !field.value.trim()) {
+          const draft = conversationTitleDraft(data);
+          if (draft) {
+            field.value = draft;
+            output.textContent = '1С не предложила название. В поле подставлен черновик из сообщения. Проверьте его и нажмите «Сохранить название».';
+            return;
+          }
+          output.classList.add('error');
+          output.textContent = '1С не предложила название, а в истории нет подходящего сообщения для черновика. Введите название вручную или задайте вопрос в IDE.';
+          return;
+        }
+        output.classList.add('error');
+        output.textContent = error.message;
+        refresh.hidden = error.status !== 409 && error.status !== 404;
+      }
+    } finally {
+      working = false;
+      controls.forEach((control) => { control.disabled = false; });
+    }
+  }
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    perform('PUT', base + '/title', { ...ref, title: field.value.trim() }, 'Сохраняем название…');
+  });
+  form.querySelector('[data-generate-title]').addEventListener('click', () => {
+    perform('POST', base + '/title', ref, 'Получаем название от 1С…');
+  });
+  form.querySelector('[data-delete-conversation]').addEventListener('click', async () => {
+    if (working) return;
+    const confirmed = await confirmDialog({
+      title: 'Удалить диалог в 1С?',
+      text: `«${data.title || data.uuid}». История и ветки этого диалога будут удалены в 1С. Следующий запрос откроет новый диалог.`,
+      ok: 'Удалить диалог в 1С',
+      danger: true,
+    });
+    if (confirmed) perform('DELETE', base, ref, 'Удаляем диалог в 1С…');
+  });
+  refresh.addEventListener('click', () => {
+    wrap.closeDialog();
+    openSessionConversation(session, name, opener);
+  });
 }
 
 async function compactSessionConversation(form, session, conversation) {
@@ -2302,23 +2413,28 @@ function serverToolRulesHTML(rules, observed, inherited) {
     const [label, description] = Object.hasOwn(SERVER_TOOL_INFO, name) ? SERVER_TOOL_INFO[name]
       : [name.split('__').at(-1).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_+/g, ' ').trim() || 'Инструмент'];
     const id = `server-tool-${global ? 'global' : 'key'}-${index}`;
-    const selected = rules?.[name] === true ? 'allow' : rules?.[name] === false ? 'deny' : '';
-    const defaultLabel = global ? 'По умолчанию' : 'По настройкам';
+    const defaultAllowed = !inherited || !Object.hasOwn(inherited, name) || inherited[name] !== false;
+    const overridden = Object.hasOwn(rules || {}, name);
+    const allowed = overridden ? rules[name] : defaultAllowed;
+    const defaultLabel = global ? 'Сбросить к настройке по умолчанию' : 'Использовать общее правило';
     return `<div class="server-tool-rule">
       <div class="server-tool-name">
-        <label for="${id}">${esc(label)}</label>
+        <label id="${id}-label" for="${id}">${esc(label)}</label>
         <button type="button" class="info-btn" aria-label="Об инструменте ${esc(label)}" aria-controls="${id}-info" aria-expanded="false" onclick="toggleServerToolInfo(this)">i</button>
         ${recent.has(name) ? '<span class="badge">В журнале</span>' : ''}
       </div>
-      <select id="${id}" data-tool-name="${esc(name)}">
-        <option value="" ${selected === '' ? 'selected' : ''}>${defaultLabel}</option>
-        <option value="allow" ${selected === 'allow' ? 'selected' : ''}>Разрешать</option>
-        <option value="deny" ${selected === 'deny' ? 'selected' : ''}>Отклонять</option>
-      </select>
+      <label class="switch server-tool-switch">
+        <input id="${id}" type="checkbox" role="switch" aria-labelledby="${id}-label"
+          data-tool-name="${esc(name)}" data-tool-default="${defaultAllowed}" ${overridden ? 'data-tool-override' : ''}
+          oninput="updateServerToolSwitch(this)" ${allowed ? 'checked' : ''}>
+        <span class="track" aria-hidden="true"><span class="knob"></span></span>
+        <span class="switch-label">${allowed ? 'Включён' : 'Выключен'}</span>
+      </label>
       <div id="${id}-info" class="server-tool-help muted small" hidden>
         ${description ? `<p>${esc(description)}</p>` : ''}
         <p>Техническое имя <code>${esc(name)}</code></p>
-        <p>${global ? 'Без правила: разрешать.' : `Общее правило: ${inherited[name] === false ? 'отклонять' : 'разрешать'}.`}</p>
+        <p>${global ? 'По умолчанию инструмент включён.' : `В общих настройках инструмент ${defaultAllowed ? 'включён' : 'выключен'}.`}</p>
+        <button type="button" class="console-link" data-reset-tool-rule onclick="resetServerToolSwitch(this)" ${overridden ? '' : 'hidden'}>${defaultLabel}</button>
         ${observed ? `<p>${recent.has(name) ? 'Вызов есть в недавних записях журнала.' : 'В недавних записях журнала вызов не найден.'}</p>` : ''}
       </div>
     </div>`;
@@ -2331,9 +2447,23 @@ function toggleServerToolInfo(button) {
   button.setAttribute('aria-expanded', String(!panel.hidden));
 }
 
+function updateServerToolSwitch(field, overridden = true) {
+  syncDialogSwitch(field);
+  field.toggleAttribute('data-tool-override', overridden);
+  field.closest('.server-tool-rule').querySelector('[data-reset-tool-rule]').hidden = !overridden;
+}
+
+function resetServerToolSwitch(button) {
+  const field = button.closest('.server-tool-rule').querySelector('input[data-tool-name]');
+  field.checked = field.dataset.toolDefault === 'true';
+  updateServerToolSwitch(field, false);
+  field.focus();
+  if (field.closest('#s_tools')) updateSettingsDirty();
+}
+
 function readServerToolRules(root) {
-  return Object.fromEntries([...root.querySelectorAll('select[data-tool-name]')]
-    .filter((field) => field.value !== '').map((field) => [field.dataset.toolName, field.value === 'allow']));
+  return Object.fromEntries([...root.querySelectorAll('input[data-tool-name][data-tool-override]')]
+    .map((field) => [field.dataset.toolName, field.checked]));
 }
 
 async function loadKeyServerTools(wrap, key) {
@@ -2446,7 +2576,7 @@ async function renderSettings(main, revision) {
     </section>
     </div>`;
   state.settingsInitial = JSON.stringify(readSettingsForm());
-  main.querySelectorAll('[id^="s_"], #s_tools select').forEach((field) => field.addEventListener('input', updateSettingsDirty));
+  main.querySelectorAll('[id^="s_"], #s_tools input[data-tool-name]').forEach((field) => field.addEventListener('input', updateSettingsDirty));
 }
 
 /* ---------- уведомления ---------- */
@@ -2916,10 +3046,10 @@ API Key: ${c.token}
 Model: ${c.model}`,
   },
   {
-    id: 'roo',
-    name: 'Roo Code / Kilo Code',
+    id: 'kilo',
+    name: 'Kilo Code',
     note: 'Провайдер «OpenAI Compatible»',
-    verified: false,
+    verified: true,
     text: (c) => `Provider: OpenAI Compatible
 Base URL: ${c.openai_url}
 API Key: ${c.token}
@@ -2929,7 +3059,7 @@ Model: ${c.model}`,
     id: 'continue',
     name: 'Continue (VS Code, JetBrains)',
     note: '~/.continue/config.yaml',
-    verified: false,
+    verified: true,
     text: (c) => `models:
   - name: Напарник
     provider: openai
@@ -2981,12 +3111,10 @@ export ANTHROPIC_MODEL=${c.model}
 claude`,
   },
   {
-    // DSH (DeepSeek Harness) работает через Anthropic Messages, как Claude Code,
-    // поэтому переменные те же. Живым подключением пока не проверялся.
     id: 'dsh',
     name: 'DSH (DeepSeek Harness)',
     note: 'переменные окружения, Anthropic Messages',
-    verified: false,
+    verified: true,
     proto: 'anthropic',
     text: (c) => `export ANTHROPIC_BASE_URL=${c.anthropic_url}
 export ANTHROPIC_API_KEY=${c.token}

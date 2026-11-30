@@ -115,6 +115,9 @@ func (a *App) AdminHandler() http.Handler {
 		Store:            a.Store,
 		ResetSession:     a.Engine.ResetSession,
 		ResetAllSessions: a.Engine.ResetAllSessions,
+		ChangeConversation: func(ctx context.Context, req gateway.SessionConversationChange, method string) (string, error) {
+			return a.Engine.ChangeSessionConversation(ctx, req, method, a.Cipher)
+		},
 		CompactSession: func(ctx context.Context, req gateway.SessionCompactRequest) (gateway.SessionCompactResult, error) {
 			return a.Engine.CompactSession(ctx, req, a.Cipher)
 		},

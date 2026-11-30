@@ -567,6 +567,20 @@ func (c *Client) Title(ctx context.Context, key, conversation string) (string, e
 	return out.Title, nil
 }
 
+// RenameConversation сохраняет название диалога.
+func (c *Client) RenameConversation(ctx context.Context, key, conversation, title string) error {
+	resp, err := c.request(ctx, key, http.MethodPut, "/conversations/"+conversation+"/title", map[string]string{"title": title}, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		return faultFromBody(resp.StatusCode, data)
+	}
+	return nil
+}
+
 // DeleteConversation удаляет диалог.
 func (c *Client) DeleteConversation(ctx context.Context, key, conversation string) error {
 	resp, err := c.request(ctx, key, http.MethodDelete, "/conversations/"+conversation, nil, "")

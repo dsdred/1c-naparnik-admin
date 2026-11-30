@@ -73,6 +73,59 @@ func (s *Server) sessionConversation(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) changeSessionConversation(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req gateway.SessionConversationChange
+	if err := httpx.ReadJSON(w, r, &req, 16<<10); err != nil || req.TokenID <= 0 || req.Protocol == "" || req.SessionID == "" || req.Conversation == "" {
+		httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": "Выберите сессию и диалог"})
+		return
+	}
+	req.Title = strings.TrimSpace(req.Title)
+	if r.Method == http.MethodPut && req.Title == "" {
+		httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": "Введите название диалога"})
+		return
+	}
+	if s.ChangeConversation == nil {
+		httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Управление диалогом недоступно"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.Cfg.Snapshot().RequestTimeout.D())
+	defer cancel()
+	title, err := s.ChangeConversation(ctx, req, r.Method)
+	if err == nil {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, map[string]string{"title": title})
+		return
+	}
+	status, message := http.StatusBadGateway, "1С не подтвердила операцию. Обновите карточку перед повтором."
+	var denied *gateway.Error
+	switch {
+	case errors.As(err, &denied) && denied.Status == http.StatusConflict:
+		status, message = denied.Status, denied.Message
+	case errors.Is(err, store.ErrNotFound):
+		status, message = http.StatusNotFound, "Привязка сессии к диалогу не найдена"
+	default:
+		switch gateway.FromError(err).Status {
+		case http.StatusNotFound:
+			status, message = http.StatusNotFound, "Диалог уже отсутствует в 1С:Напарнике"
+		case http.StatusConflict:
+			status, message = http.StatusConflict, "1С уже обрабатывает диалог. Дождитесь завершения запроса."
+		case http.StatusFailedDependency:
+			if r.Method == http.MethodPost {
+				status, message = http.StatusFailedDependency, "1С:Напарнику не хватило контекста для генерации названия. Задайте диалогу ещё один вопрос или сохраните название вручную."
+			}
+		case http.StatusUnauthorized, http.StatusForbidden:
+			status, message = http.StatusForbidden, "Текущий ключ не имеет доступа к диалогу в 1С:Напарнике"
+		case http.StatusGatewayTimeout:
+			status, message = http.StatusGatewayTimeout, "Истекло время ожидания. Обновите карточку перед повтором."
+		}
+	}
+	httpx.JSON(w, status, map[string]string{"error": message})
+}
+
 func (s *Server) compactSessionConversation(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var req gateway.SessionCompactRequest

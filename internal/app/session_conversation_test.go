@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"naparnikadmin/internal/config"
+	"naparnikadmin/internal/gateway"
 	"naparnikadmin/internal/store"
 )
 
@@ -114,4 +116,128 @@ func TestSessionConversationShowsBoundBranchWithoutMutatingIt(t *testing.T) {
 	if active, err := a.Store.GetSession(ctx, tokenID, session.Protocol, session.SessionID); err != nil || active.Parent != session.Parent || active.PendingJSON != session.PendingJSON {
 		t.Fatalf("view changed the binding: %+v, %v", active, err)
 	}
+}
+
+func TestSessionConversationManagement(t *testing.T) {
+	a, _ := newConfigTestApp(t)
+	ctx := t.Context()
+	const key = "conversation-fixture"
+	const conversation = "/conversations/dialog-fixture"
+	var generateStatus, deleteStatus, calls atomic.Int64
+	var title atomic.Value
+	title.Store("")
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			t.Errorf("unexpected upstream credentials")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == conversation+"/title":
+			if status := generateStatus.Load(); status != 0 {
+				w.WriteHeader(int(status))
+				fmt.Fprint(w, `{"error_type":"insufficient_context"}`)
+				return
+			}
+			title.Store("Название от 1С")
+			json.NewEncoder(w).Encode(map[string]any{"title": title.Load()})
+		case r.Method == http.MethodPut && r.URL.Path == conversation+"/title":
+			var req map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req["title"] != "Ручное название" {
+				t.Errorf("unexpected rename payload: %+v, %v", req, err)
+			}
+			title.Store(req["title"])
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == conversation:
+			json.NewEncoder(w).Encode(map[string]any{"title": title.Load()})
+		case r.Method == http.MethodDelete && r.URL.Path == conversation:
+			w.WriteHeader(int(deleteStatus.Load()))
+		default:
+			t.Errorf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	if err := a.Cfg.Update(func(cfg *config.Config) error { cfg.UpstreamBase = upstream.URL; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	enc, err := a.Cipher.Encrypt(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyID, err := a.Store.CreateKey(ctx, "fixture", "hint", enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenID, err := a.Store.CreateToken(ctx, store.Token{KeyID: keyID, Name: "fixture", Enabled: true}, "conversation-change-hash", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := store.Session{TokenID: tokenID, Protocol: "openai", SessionID: "fixture", Conversation: "dialog-fixture"}
+	checkpoint := store.Checkpoint{TokenID: tokenID, Protocol: session.Protocol, SessionID: session.SessionID, Fingerprint: "fp", Conversation: session.Conversation, Parent: "p"}
+	seed := func() {
+		t.Helper()
+		if err := a.Store.SaveSession(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Store.SaveCheckpoint(ctx, checkpoint); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertBinding := func(want bool) {
+		t.Helper()
+		_, err := a.Store.GetSession(ctx, tokenID, session.Protocol, session.SessionID)
+		if (want && err != nil) || (!want && !errors.Is(err, store.ErrNotFound)) {
+			t.Fatalf("session expected %t: %v", want, err)
+		}
+		_, found, err := a.Store.FindCheckpoint(ctx, tokenID, session.Protocol, session.SessionID, checkpoint.Fingerprint)
+		if err != nil || found != want {
+			t.Fatalf("checkpoint expected %t: found %t, %v", want, found, err)
+		}
+	}
+	seed()
+	admin, cookie := settingsTestLogin(t, a)
+	const route = "/api/sessions/conversation"
+	ref := gateway.SessionConversationRef{TokenID: tokenID, Protocol: session.Protocol, SessionID: session.SessionID, Conversation: session.Conversation}
+	payload := func(ref gateway.SessionConversationRef, title string) string {
+		b, err := json.Marshal(gateway.SessionConversationChange{SessionConversationRef: ref, Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	check := func(method, path, body string, code int, contains string) {
+		t.Helper()
+		w := settingsRequest(admin, method, path, body, cookie)
+		if w.Code != code || !strings.Contains(w.Body.String(), contains) {
+			t.Fatalf("%s %s: HTTP %d %s", method, path, w.Code, w.Body)
+		}
+	}
+	if w := settingsRequest(admin, http.MethodDelete, route, payload(ref, ""), nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous delete: HTTP %d", w.Code)
+	}
+	stale := ref
+	stale.Conversation = "old-dialog"
+	check(http.MethodDelete, route, payload(stale, ""), http.StatusConflict, "Привязка изменилась")
+	if calls.Load() != 0 {
+		t.Fatalf("rejected requests reached 1C")
+	}
+	generateStatus.Store(http.StatusFailedDependency)
+	check(http.MethodPost, route+"/title", payload(ref, ""), http.StatusFailedDependency, "или сохраните название вручную")
+	generateStatus.Store(0)
+	check(http.MethodPost, route+"/title", payload(ref, ""), http.StatusOK, "Название от 1С")
+	check(http.MethodPut, route+"/title", payload(ref, " Ручное название "), http.StatusOK, "Ручное название")
+	query := url.Values{"token_id": {fmt.Sprint(tokenID)}, "protocol": {session.Protocol}, "session_id": {session.SessionID}}
+	check(http.MethodGet, route+"?"+query.Encode(), "", http.StatusOK, "Ручное название")
+	deleteStatus.Store(http.StatusConflict)
+	check(http.MethodDelete, route, payload(ref, ""), http.StatusConflict, "Дождитесь завершения")
+	assertBinding(true)
+	deleteStatus.Store(http.StatusNoContent)
+	check(http.MethodDelete, route, payload(ref, ""), http.StatusNoContent, "")
+	assertBinding(false)
+	seed()
+	deleteStatus.Store(http.StatusNotFound)
+	check(http.MethodDelete, route, payload(ref, ""), http.StatusNotFound, "уже отсутствует")
+	assertBinding(false)
 }
