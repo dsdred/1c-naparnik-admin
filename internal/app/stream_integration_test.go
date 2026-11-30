@@ -140,6 +140,48 @@ func TestZCodeAuxiliaryRequestsLeaveMainRecoveryIntact(t *testing.T) {
 	}
 }
 
+func TestDSHParallelRequestsLeaveMainRecoveryIntact(t *testing.T) {
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		t.Run(path, func(t *testing.T) {
+			f := newFixture(t, "final", finished)
+			post := func(id, sessionType string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(chat))
+				r.Header.Set("Authorization", "Bearer "+token)
+				r.Header.Set("X-DeepSeek-Harness-Session-Id", id)
+				r.Header.Set("X-DeepSeek-Harness-Session-Type", sessionType)
+				w := httptest.NewRecorder()
+				f.gateway.ServeHTTP(w, r)
+				return w
+			}
+			if w := post("dsh-main", ""); w.Code != http.StatusOK {
+				t.Fatalf("main: HTTP %d %s", w.Code, w.Body)
+			}
+			sessions, err := f.store.ListSessions(t.Context(), 10)
+			if err != nil || len(sessions) != 1 || sessions[0].SessionID != "dsh-main" {
+				t.Fatalf("main session: %+v, %v", sessions, err)
+			}
+			main := sessions[0]
+			main.PendingJSON = `{"request":"interrupted-turn"}`
+			if err := f.store.SaveSession(t.Context(), main); err != nil {
+				t.Fatal(err)
+			}
+			if w := post("dsh-side", ""); w.Code != http.StatusOK {
+				t.Fatalf("side session: HTTP %d %s", w.Code, w.Body)
+			}
+			if w := post("dsh-main", "subagent"); w.Code != http.StatusOK {
+				t.Fatalf("subagent: HTTP %d %s", w.Code, w.Body)
+			}
+			if w := post("dsh-main", ""); w.Code != http.StatusConflict {
+				t.Fatalf("main still pending: HTTP %d %s", w.Code, w.Body)
+			}
+			current, err := f.store.GetSession(t.Context(), main.TokenID, main.Protocol, main.SessionID)
+			if err != nil || current.Conversation != main.Conversation || current.PendingJSON != main.PendingJSON {
+				t.Fatalf("main binding changed: %+v, %v", current, err)
+			}
+		})
+	}
+}
+
 func TestSmokeAdapters(t *testing.T) {
 	for _, mode := range []string{"final", "deltas"} {
 		t.Run(mode, func(t *testing.T) {

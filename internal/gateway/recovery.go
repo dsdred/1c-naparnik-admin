@@ -92,6 +92,8 @@ func recoveryPending(message string) *Error {
 // снять и продолжить обычную обработку, а не отвечать 409.
 var errPendingDelivered = errors.New("recovery already delivered")
 
+var errDetachedRecovery = errors.New("different DSH history in a session without an ID")
+
 // clearPending снимает признак восстановления в фоне и с ограниченным ожиданием:
 // ответ уже у клиента, ждать освобождения SQLite на его пути нельзя.
 func (e *Engine) clearPending(sessionKey string, in Input, expected string) {
@@ -122,8 +124,13 @@ type recoveredTurn struct {
 func (e *Engine) recoverTurn(ctx context.Context, in Input, binding store.Session) (*recoveredTurn, error) {
 	var cut interruptedTurn
 	if err := json.Unmarshal([]byte(binding.PendingJSON), &cut); err != nil ||
-		cut.Count <= 0 || cut.Count > len(in.Turns) || len(cut.Acks) == 0 ||
-		cut.Request == "" || cut.Request != turnDigest(in.Turns[:cut.Count]) {
+		cut.Count <= 0 || len(cut.Acks) == 0 || cut.Request == "" {
+		return nil, recoveryPending("перед продолжением повторите прерванный запрос или сбросьте сессию")
+	}
+	if cut.Count > len(in.Turns) || cut.Request != turnDigest(in.Turns[:cut.Count]) {
+		if in.DetachRecoveryFork {
+			return nil, errDetachedRecovery
+		}
 		return nil, recoveryPending("перед продолжением повторите прерванный запрос или сбросьте сессию")
 	}
 	tail := in.Turns[cut.Count:]
@@ -131,6 +138,9 @@ func (e *Engine) recoverTurn(ctx context.Context, in Input, binding store.Sessio
 		// В истории клиента уже есть ответ на прерванный запрос: значит восстановление
 		// отработало, а запись об очистке pending не прошла (база была занята).
 		return nil, errPendingDelivered
+	}
+	if len(tail) > 0 && in.DetachRecoveryFork {
+		return nil, errDetachedRecovery
 	}
 	if len(tail) > 0 && (len(tail) != 1 || tail[0].Role != RoleUser || cut.Remaining != 0) {
 		return nil, recoveryPending("перед продолжением повторите прерванный запрос")
