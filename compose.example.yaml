@@ -1,11 +1,6 @@
 services:
   naparnik-admin:
-    image: naparnik-admin:${NAPARNIK_VERSION:-1.9.0-rc.1}
-    pull_policy: never
-    build:
-      context: .
-      args:
-        VERSION: ${NAPARNIK_VERSION:-1.9.0-rc.1}
+    image: ${NAPARNIK_IMAGE:-ghcr.io/dsdred/1c-naparnik-admin}:${NAPARNIK_VERSION:-latest}
     hostname: ${NAPARNIK_CONNECT_HOST:-localhost}
     environment:
       - NAPARNIK_ADMIN_UPSTREAM

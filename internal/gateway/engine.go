@@ -109,11 +109,13 @@ type Input struct {
 	Protocol  string
 	SessionID string
 	// SessionScope separates auxiliary requests from the main client session.
-	SessionScope    string
-	ServerToolRules config.ServerToolRules
-	Turns           []Turn
-	Tools           []Tool
-	Trace           *store.RequestTrace
+	SessionScope string
+	// DetachRecoveryFork isolates an alternate history when DSH omits a session ID.
+	DetachRecoveryFork bool
+	ServerToolRules    config.ServerToolRules
+	Turns              []Turn
+	Tools              []Tool
+	Trace              *store.RequestTrace
 
 	// OnText вызывается на каждое подтверждённое сообщение ассистента: финальный
 	// пакет, а не черновик. Черновики Напарник вправе отфильтровать или переписать.
@@ -270,8 +272,7 @@ func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error
 
 	sessionKey, sticky := resolveSessionKey(in.SessionID, in.Turns)
 	if in.SessionScope != "" {
-		sum := sha256.Sum256([]byte(in.SessionScope + "\x00" + sessionKey))
-		sessionKey = "aux:" + hex.EncodeToString(sum[:])
+		sessionKey = scopedSessionKey(in.SessionScope, sessionKey)
 	}
 
 	var queueStart time.Time
@@ -289,25 +290,50 @@ func (e *Engine) Execute(ctx context.Context, in Input) (reply *Reply, err error
 			queueStart = time.Time{}
 		}
 	}
-	unlock, err := e.lockSession(ctx, sessionLockKey(in.Token.ID, in.Protocol, sessionKey), onWait)
-	recordWait()
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
 	gate := e.activeSessions()
-	if !gate.TryAcquire(1) {
-		onWait()
-		err := gate.Acquire(ctx, 1)
+	acquire := func(key string) (func(), error) {
+		unlock, err := e.lockSession(ctx, sessionLockKey(in.Token.ID, in.Protocol, key), onWait)
 		recordWait()
 		if err != nil {
 			return nil, err
 		}
+		if !gate.TryAcquire(1) {
+			onWait()
+			err := gate.Acquire(ctx, 1)
+			recordWait()
+			if err != nil {
+				unlock()
+				return nil, err
+			}
+		}
+		return func() {
+			gate.Release(1)
+			unlock()
+		}, nil
 	}
-	defer gate.Release(1)
+	release, err := acquire(sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 
 	ctx = e.client.PinEndpoint(ctx)
 	reply, err = e.executeLocked(ctx, in, sessionKey, sticky, false, started)
+	if errors.Is(err, errDetachedRecovery) {
+		detachedKey := scopedSessionKey("dsh:history:"+turnDigest(in.Turns), sessionKey)
+		release()
+		release, err = acquire(detachedKey)
+		if err != nil {
+			return nil, err
+		}
+		sessionKey = detachedKey
+		in.DetachRecoveryFork = false
+		reply, err = e.executeLocked(ctx, in, sessionKey, sticky, false, started)
+	}
 	if err == nil || !conversationGone(err) || (reply != nil && len(reply.Parts) > 0) {
 		return reply, err
 	}
@@ -876,6 +902,11 @@ func resolveSessionKey(sessionID string, turns []Turn) (key string, sticky bool)
 		return "sticky:" + fp, true
 	}
 	return "sticky", true
+}
+
+func scopedSessionKey(scope, sessionKey string) string {
+	sum := sha256.Sum256([]byte(scope + "\x00" + sessionKey))
+	return "aux:" + hex.EncodeToString(sum[:])
 }
 
 // splitLastUser отделяет последнюю реплику пользователя от истории. История до неё

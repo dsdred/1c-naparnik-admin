@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,6 +123,65 @@ func TestRecoverAcceptedTurnAfterSSEEnds(t *testing.T) {
 				t.Fatalf("accepted turn was resent: posts %d -> %d, creates %d", before, posts.Load(), creates.Load())
 			}
 		})
+	}
+}
+
+func TestDSHUnidentifiedForkWhileMainTurnIsPending(t *testing.T) {
+	var mainPosts, creates atomic.Int64
+	var answerReady atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/conversations":
+			fmt.Fprintf(w, `{"uuid":"dialog-%d"}`, creates.Add(1))
+		case r.URL.Path == "/conversations/dialog-1/messages":
+			mainPosts.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			testSSE(t, w, naparnik.Packet{UUID: "accepted-main", Role: RoleUser, Finished: true})
+		case r.URL.Path == "/conversations/dialog-1":
+			messages := []map[string]any{{"uuid": "accepted-main", "role": RoleUser, "content": "question"}}
+			if answerReady.Load() {
+				messages = append(messages, map[string]any{
+					"uuid": "main-answer", "parent_uuid": "accepted-main", "role": RoleAssistant,
+					"content": map[string]string{"content": "main recovered"},
+				})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"messages": messages})
+		case r.URL.Path == "/conversations/dialog-2/messages":
+			w.Header().Set("Content-Type", "text/event-stream")
+			testSSE(t, w, naparnik.Packet{UUID: "side-answer", Role: RoleAssistant, Finished: true,
+				Content: &naparnik.AssistantContent{Content: "side answer"}})
+		case strings.HasSuffix(r.URL.Path, "/context_tokens"):
+			fmt.Fprint(w, "{}")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	engine, main := recoveryFixture(t, upstream.URL)
+	main.SessionID = ""
+	r := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	r.Header.Set("User-Agent", "deepseek-harness/0.2.3 (+https://github.com/deepseek-ai/deepseek-harness)")
+	main.ApplyDSHIdentity(r)
+	if _, err := engine.Execute(t.Context(), main); err == nil {
+		t.Fatal("expected interrupted main stream")
+	}
+	if _, err := engine.Execute(t.Context(), main); err == nil || FromError(err).Code != "recovery_pending" {
+		t.Fatalf("main retry before answer: %v", err)
+	}
+	side := main
+	side.Turns = append([]Turn(nil), main.Turns...)
+	side.Turns = append(side.Turns, Turn{Role: RoleUser, Text: "side context"}, Turn{Role: RoleUser, Text: "side question"})
+	reply, err := engine.Execute(t.Context(), side)
+	if err != nil || reply.Text() != "side answer" {
+		t.Fatalf("side question: %v, %v", reply, err)
+	}
+	answerReady.Store(true)
+	reply, err = engine.Execute(t.Context(), main)
+	if err != nil || reply.Text() != "main recovered" {
+		t.Fatalf("main recovery: %v, %v", reply, err)
+	}
+	if mainPosts.Load() != 1 || creates.Load() != 2 {
+		t.Fatalf("main posts = %d, conversations = %d", mainPosts.Load(), creates.Load())
 	}
 }
 

@@ -92,6 +92,7 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 		Turns:           turns,
 		Tools:           tools,
 	}
+	input.ApplyDSHIdentity(r)
 
 	if !req.Stream {
 		reply, err := h.Engine.Execute(r.Context(), input)
@@ -459,7 +460,7 @@ func (h *Handler) modelName(model string) string {
 }
 
 func sessionID(r *http.Request) string {
-	for _, h := range []string{"x-deepseek-harness-session-id", "x-session-id", "x-conversation-id"} {
+	for _, h := range []string{"x-session-id", "x-conversation-id"} {
 		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
 			return v
 		}
