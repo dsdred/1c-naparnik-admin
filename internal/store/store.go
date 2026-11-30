@@ -415,6 +415,16 @@ func (s *Store) KeySecret(ctx context.Context, id int64) ([]byte, error) {
 	return enc, err
 }
 
+// KeySecretForToken resolves the upstream credential without reading the IDE token.
+func (s *Store) KeySecretForToken(ctx context.Context, tokenID int64) ([]byte, error) {
+	var enc []byte
+	err := s.db.QueryRowContext(ctx, `SELECT k.key_enc FROM naparnik_keys k JOIN tokens t ON t.key_id=k.id WHERE t.id=?`, tokenID).Scan(&enc)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return enc, err
+}
+
 // UpdateKeyStatus сохраняет результат проверки ключа.
 func (s *Store) UpdateKeyStatus(ctx context.Context, id int64, status, text string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE naparnik_keys SET status=?, status_text=? WHERE id=?`, status, text, id)

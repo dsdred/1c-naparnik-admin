@@ -1379,11 +1379,12 @@ async function renderSessions(main, revision) {
       <table aria-label="Список сессий">
         <thead><tr><th>Токен</th><th>Протокол</th><th>Сессия</th><th>Диалог</th><th>Контекст</th><th>Обновлена</th><th>Действие</th></tr></thead>
         <tbody>
-          ${sessions.map((s) => `<tr>
+          ${sessions.map((s, index) => `<tr>
             <td>${esc(tokenName(s.token_id))}</td>
             <td><span class="badge">${esc(LOG_PROTOCOLS[s.protocol] || s.protocol || '—')}</span></td>
             <td class="mono small" data-label="Сессия" title="${esc(s.session_id)}">${esc(cutSessionID(s.session_id, 24))}</td>
-            <td class="mono small muted" data-label="Диалог" title="${esc(s.conversation)}">${esc(cutSessionID(s.conversation, 8))}</td>
+            <td data-label="Диалог">${s.conversation ? `<button type="button" class="console-link mono small"
+              data-session-conversation="${index}" title="${esc(s.conversation)}" aria-label="Открыть диалог ${esc(s.conversation)}">${esc(cutSessionID(s.conversation, 8))}</button>` : '—'}</td>
             <td data-label="Контекст">${branchContextHTML(s.branch_context) || '<span class="muted">—</span>'}</td>
             <td class="small muted" data-label="Обновлена">${fmtTime(s.updated_at)}</td>
             <td class="actions">
@@ -1403,6 +1404,134 @@ async function renderSessions(main, revision) {
       resetSession(tokenId, protocol, sessionId);
     });
   });
+  main.querySelectorAll('[data-session-conversation]').forEach((button) => {
+    const session = sessions[Number(button.dataset.sessionConversation)];
+    button.addEventListener('click', () => openSessionConversation(session, tokenName(session.token_id), button));
+  });
+}
+
+async function openSessionConversation(session, name, opener) {
+  if (document.getElementById('session-conversation')) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop session-conversation';
+  wrap.id = 'session-conversation';
+  wrap.innerHTML = consoleDialog('Диалог 1С:Напарника', '<p class="muted" role="status">Загружаем историю из 1С…</p>', '', { subtitle: name });
+  const controller = new AbortController();
+  mountDialog(wrap, () => { controller.abort(); removeDialog(wrap); });
+  wrap.returnFocus = opener;
+  const body = wrap.querySelector('.console-dialog-body');
+  const query = new URLSearchParams({ token_id: session.token_id, protocol: session.protocol, session_id: session.session_id });
+  try {
+    const data = await api('/api/sessions/conversation?' + query, { signal: controller.signal });
+    if (!wrap.isConnected) return;
+    if (data.title) wrap.querySelector('h2').textContent = data.title;
+    const { ui_language, programming_language, script_language } = data.details;
+    const languages = [ui_language, programming_language, script_language].filter(Boolean).map(esc);
+    body.innerHTML = `
+      <dl class="conversation-facts">
+        <div><dt>ID диалога</dt><dd class="mono">${esc(data.uuid)}</dd></div>
+        ${data.parent ? `<div><dt>Точка продолжения</dt><dd class="mono">${esc(data.parent)}</dd></div>` : ''}
+        ${data.created_at ? `<div><dt>Создан</dt><dd>${fmtDateTime(data.created_at)}</dd></div>` : ''}
+        ${languages.length ? `<div><dt>Языки</dt><dd>${languages.join(' · ')}</dd></div>` : ''}
+        ${session.branch_context ? `<div><dt>Контекст ветки</dt><dd>${branchContextHTML(session.branch_context)}</dd></div>` : ''}
+      </dl>
+      ${data.recovery_pending ? '<p class="small muted">После обрыва потока восстановление сессии ещё не завершено.</p>' : ''}
+      ${!data.recovery_pending && data.history.total ? `<details class="conversation-compact">
+        <summary>Сжать контекст</summary>
+        <form>
+          <p class="muted small">1С выполняет сжатие для диалога. Замеры берутся по последней ветке в 1С.</p>
+          <label>Инструкция для сжатия (необязательно)
+            <textarea name="instruction" rows="2" maxlength="1000" placeholder="Например, сохрани принятые решения и открытые задачи"></textarea>
+          </label>
+          <button type="submit" class="btn primary">Запустить сжатие</button>
+          <div data-compact-result role="status" hidden></div>
+        </form>
+      </details>` : ''}
+      ${data.branch.total ? `<div class="tabs" role="group" aria-label="История диалога">
+        <button type="button" class="active" data-conversation-view="branch" aria-pressed="true">Текущая ветка</button>
+        <button type="button" data-conversation-view="history" aria-pressed="false">Вся история</button>
+      </div>` : (data.parent ? '<p class="muted small">Точка продолжения отсутствует в истории 1С.</p>' : '')}
+      <section class="conversation-history" aria-label="Сообщения диалога"></section>`;
+    const compactForm = body.querySelector('.conversation-compact form');
+    compactForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      compactSessionConversation(compactForm, session, data.uuid);
+    });
+    const history = body.querySelector('.conversation-history');
+    const tabs = [...body.querySelectorAll('[data-conversation-view]')];
+    const show = (view) => {
+      for (const tab of tabs) {
+        const current = tab.dataset.conversationView === view;
+        tab.classList.toggle('active', current);
+        tab.setAttribute('aria-pressed', String(current));
+      }
+      history.innerHTML = conversationHistoryHTML(data[view], data.parent, view === 'history' && data.branch.total > 0);
+    };
+    for (const tab of tabs) tab.addEventListener('click', () => show(tab.dataset.conversationView));
+    show(data.branch.total ? 'branch' : 'history');
+  } catch (error) {
+    if (wrap.isConnected) {
+      body.innerHTML = '<p class="error" role="alert"></p>';
+      body.firstElementChild.textContent = error.message;
+    }
+  }
+}
+
+async function compactSessionConversation(form, session, conversation) {
+  const button = form.querySelector('button[type="submit"]');
+  const field = form.elements.instruction;
+  const output = form.querySelector('[data-compact-result]');
+  if (button.disabled) return;
+  button.disabled = field.disabled = true;
+  output.hidden = false;
+  output.classList.remove('error');
+  output.textContent = 'Ожидаем сжатия в 1С…';
+  try {
+    const result = await api('/api/sessions/conversation/compact', {
+      method: 'POST', body: { token_id: session.token_id, protocol: session.protocol,
+        session_id: session.session_id, conversation, instruction: field.value.trim() },
+    });
+    if (output.isConnected) {
+      const label = result.status === 'compact_limited' ? '1С ограничила сжатие' : 'Сжатие завершено';
+      const measurement = (value) => value ? `${fmtNum(value.token_count)} / ${fmtNum(value.max_context_length)} токенов` : 'Замер недоступен';
+      const difference = result.before && result.after ? result.before.token_count - result.after.token_count : null;
+      output.innerHTML = `<strong>${label}</strong><dl class="conversation-facts">
+        <div><dt>До сжатия</dt><dd>${measurement(result.before)}</dd></div>
+        <div><dt>После сжатия</dt><dd>${measurement(result.after)}</dd></div>
+        </dl>${difference === 0 ? '<p class="muted small">Число токенов осталось прежним.</p>'
+          : difference > 0 ? `<p class="muted small">Сокращено на ${fmtNum(difference)} токенов.</p>` : ''}`;
+    }
+  } catch (error) {
+    if (output.isConnected) {
+      output.classList.add('error');
+      output.textContent = error.message;
+    }
+  } finally {
+    button.disabled = field.disabled = false;
+  }
+}
+
+function conversationHistoryHTML(view, parent, markOtherBranches) {
+  if (!view.messages.length) return '<p class="muted">Сообщений пока нет.</p>';
+  const roles = { user: 'Пользователь', assistant: 'Напарник', tool: 'Инструмент' };
+  return `${view.total > view.messages.length ? `<p class="muted small">Последние ${fmtNum(view.messages.length)} из ${fmtNum(view.total)} сообщений.</p>` : ''}
+    <ol class="conversation-messages">${view.messages.map((msg) => `<li>
+      <div class="row conversation-message-head">
+        <strong>${roles[msg.role] || 'Сообщение'}</strong>
+        ${msg.uuid === parent ? '<span class="badge ok">Точка продолжения</span>' : ''}
+        ${msg.branch_point ? '<span class="badge">Развилка</span>' : ''}
+        ${markOtherBranches && !msg.on_branch ? '<span class="badge">Другая ветка</span>' : ''}
+        ${msg.created_at ? `<time class="muted small" datetime="${esc(msg.created_at)}">${fmtDateTime(msg.created_at)}</time>` : ''}
+      </div>
+      <div class="muted small conversation-message-ids">
+        <span title="${esc(msg.uuid)}">ID <code>${esc(cutSessionID(msg.uuid, 12))}</code></span>
+        ${msg.parent_uuid ? `<span title="${esc(msg.parent_uuid)}">Родитель <code>${esc(cutSessionID(msg.parent_uuid, 12))}</code></span>` : ''}
+      </div>
+      ${msg.text ? `<pre class="conversation-text">${esc(msg.text)}</pre>` : ''}
+      ${msg.truncated ? '<p class="muted small">Показаны первые 4 000 символов.</p>' : ''}
+      ${msg.tools?.length ? `<p class="small">Вызовы <span class="muted">${msg.tools.map((tool) => esc(serverToolLabel(tool))).join(', ')}</span></p>` : ''}
+      ${msg.tool_call_id || msg.tool_status ? `<p class="small muted">${[msg.tool_status, msg.tool_call_id].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
+    </li>`).join('')}</ol>`;
 }
 
 function branchContextHTML(ctx) {

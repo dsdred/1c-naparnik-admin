@@ -115,13 +115,16 @@ func (a *App) AdminHandler() http.Handler {
 		Store:            a.Store,
 		ResetSession:     a.Engine.ResetSession,
 		ResetAllSessions: a.Engine.ResetAllSessions,
-		Cipher:           a.Cipher,
-		Monitor:          a.Monitor,
-		Upstream:         a.upstream,
-		Cfg:              a.Cfg,
-		Log:              a.Log,
-		Auth:             a.Auth,
-		ApplyListeners:   a.applyListeners,
+		CompactSession: func(ctx context.Context, req gateway.SessionCompactRequest) (gateway.SessionCompactResult, error) {
+			return a.Engine.CompactSession(ctx, req, a.Cipher)
+		},
+		Cipher:         a.Cipher,
+		Monitor:        a.Monitor,
+		Upstream:       a.upstream,
+		Cfg:            a.Cfg,
+		Log:            a.Log,
+		Auth:           a.Auth,
+		ApplyListeners: a.applyListeners,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", srv.Handler())

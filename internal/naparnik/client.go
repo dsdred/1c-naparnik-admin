@@ -359,10 +359,22 @@ type ConversationMessage struct {
 	ParentUUID string          `json:"parent_uuid"`
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content"`
+	CreatedAt  string          `json:"create_time"`
 }
 
-// ConversationMessages reads the stored messages and their parent links.
-func (c *Client) ConversationMessages(ctx context.Context, key, conversation string) ([]ConversationMessage, error) {
+type Conversation struct {
+	Title     string `json:"title"`
+	CreatedAt string `json:"create_time"`
+	Details   struct {
+		UI          string `json:"ui_language"`
+		Programming string `json:"programming_language"`
+		Comments    string `json:"script_language"`
+	} `json:"details"`
+	Messages []ConversationMessage `json:"messages"`
+}
+
+// Conversation reads dialogue metadata and the stored messages with their parent links.
+func (c *Client) Conversation(ctx context.Context, key, conversation string) (*Conversation, error) {
 	resp, err := c.request(ctx, key, http.MethodGet, "/conversations/"+url.PathEscape(conversation), nil, "")
 	if err != nil {
 		return nil, err
@@ -372,10 +384,17 @@ func (c *Client) ConversationMessages(ctx context.Context, key, conversation str
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return nil, faultFromBody(resp.StatusCode, data)
 	}
-	var result struct {
-		Messages []ConversationMessage `json:"messages"`
-	}
+	var result Conversation
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// ConversationMessages reads the stored messages and their parent links.
+func (c *Client) ConversationMessages(ctx context.Context, key, conversation string) ([]ConversationMessage, error) {
+	result, err := c.Conversation(ctx, key, conversation)
+	if err != nil {
 		return nil, err
 	}
 	return result.Messages, nil
@@ -472,9 +491,9 @@ func packetFault(p Packet) *Fault {
 
 // ContextTokens возвращает заполненность контекста диалога.
 func (c *Client) ContextTokens(ctx context.Context, key, conversation, branch string) (*ContextInfo, error) {
-	path := "/conversations/" + conversation + "/context_tokens"
+	path := "/conversations/" + url.PathEscape(conversation) + "/context_tokens"
 	if branch != "" {
-		path += "?branch=" + branch
+		path += "?branch=" + url.QueryEscape(branch)
 	}
 	resp, err := c.request(ctx, key, http.MethodGet, path, nil, "")
 	if err != nil {
@@ -498,7 +517,7 @@ func (c *Client) ContextTokens(ctx context.Context, key, conversation, branch st
 // Compact сжимает контекст диалога.
 func (c *Client) Compact(ctx context.Context, key, conversation, instruction string) (string, error) {
 	body := map[string]any{"instruction": instruction}
-	resp, err := c.request(ctx, key, http.MethodPost, "/conversations/"+conversation+"/compact", body, "")
+	resp, err := c.request(ctx, key, http.MethodPost, "/conversations/"+url.PathEscape(conversation)+"/compact", body, "")
 	if err != nil {
 		return "", err
 	}
@@ -511,13 +530,16 @@ func (c *Client) Compact(ctx context.Context, key, conversation, instruction str
 		return "", faultFromBody(resp.StatusCode, data)
 	}
 	var out struct {
-		Success bool `json:"success"`
+		Success *bool `json:"success"`
 		Result  struct {
 			Status string `json:"status"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return "", err
+	}
+	if out.Success != nil && !*out.Success && out.Result.Status != "compact_limited" {
+		return "", &Fault{Status: http.StatusBadGateway, Code: "compact_failed", Message: "1С:Напарник не подтвердил сжатие"}
 	}
 	return out.Result.Status, nil
 }

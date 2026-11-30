@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"naparnikadmin/internal/config"
+	"naparnikadmin/internal/gateway"
 	"naparnikadmin/internal/httpx"
 	"naparnikadmin/internal/monitor"
 	"naparnikadmin/internal/naparnik"
@@ -25,6 +26,7 @@ import (
 
 // Server — HTTP-слой админки.
 type Server struct {
+	CompactSession   func(context.Context, gateway.SessionCompactRequest) (gateway.SessionCompactResult, error)
 	ResetSession     func(context.Context, int64, string, string) error
 	ResetAllSessions func(context.Context) (int64, error)
 	Store            *store.Store
@@ -64,6 +66,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tokens/{id}/rotate", s.rotateToken)
 
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
+	mux.HandleFunc("GET /api/sessions/conversation", s.sessionConversation)
+	mux.HandleFunc("POST /api/sessions/conversation/compact", s.compactSessionConversation)
 	mux.HandleFunc("DELETE /api/sessions", s.deleteSession)
 	mux.HandleFunc("DELETE /api/sessions/all", s.deleteAllSessions)
 
