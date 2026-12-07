@@ -377,6 +377,12 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 			return nil, err
 		}
 	}
+	if hasBinding && !forceNew && in.Protocol == "openai" {
+		in.Turns, err = e.restoreSplitCalls(ctx, in, sessionKey)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var recovered *recoveredTurn
 	if hasBinding && !forceNew && binding.PendingJSON != "" {
 		recovered, err = e.recoverTurn(ctx, in, binding)
@@ -778,14 +784,18 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 	// Контрольная точка: по отпечатку этого ответа следующий запрос найдёт,
 	// в какой ветке он находится, даже если клиент откатит или поправит историю.
 	if text, calls := reply.Text(), reply.ToolCalls(); strings.TrimSpace(text) != "" || len(calls) > 0 {
-		if err := e.store.SaveCheckpoint(ctx, store.Checkpoint{
+		checkpoint := store.Checkpoint{
 			TokenID:      in.Token.ID,
 			Protocol:     in.Protocol,
 			SessionID:    sessionKey,
 			Fingerprint:  answerDigest(text, calls),
 			Conversation: conversation,
 			Parent:       lastUUID,
-		}); err != nil {
+		}
+		if in.Protocol == "openai" {
+			checkpoint.SplitFieldsJSON = splitFieldsJSON(calls)
+		}
+		if err := e.store.SaveCheckpoint(ctx, checkpoint); err != nil {
 			log.Warn("не удалось сохранить контрольную точку; готовый ответ возвращён клиенту",
 				"token_id", in.Token.ID, "protocol", in.Protocol, "conversation", conversation, "err", err)
 		}

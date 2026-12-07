@@ -44,6 +44,8 @@ type chatMessage struct {
 	ToolCalls  []chatToolCall  `json:"tool_calls"`
 	ToolCallID string          `json:"tool_call_id"`
 	Name       string          `json:"name"`
+	Status     string          `json:"status"`
+	Details    json.RawMessage `json:"details"`
 }
 
 type chatToolCall struct {
@@ -307,10 +309,20 @@ func normalizeChat(req *chatRequest) (string, []gateway.Turn, []gateway.Tool, er
 			if text == "" {
 				content = nil
 			}
+			status := "ok"
+			switch m.Status {
+			case "accepted", "error", "timeout", "rejected", "ignored":
+				status = m.Status
+			}
+			var details any
+			if len(m.Details) != 0 {
+				details = m.Details
+			}
 			turns = append(turns, gateway.Turn{Role: gateway.RoleTool, Results: []naparnik.ToolResult{{
 				ToolCallID: m.ToolCallID,
-				Status:     "ok",
+				Status:     status,
 				Content:    content,
+				Details:    details,
 			}}})
 		}
 	}

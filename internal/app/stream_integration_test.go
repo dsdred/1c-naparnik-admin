@@ -16,6 +16,7 @@ import (
 
 	"naparnikadmin/internal/app"
 	"naparnikadmin/internal/config"
+	"naparnikadmin/internal/naparnik"
 	"naparnikadmin/internal/secrets"
 	"naparnikadmin/internal/sse"
 	"naparnikadmin/internal/store"
@@ -32,6 +33,15 @@ type fixture struct {
 
 func newFixture(t *testing.T, mode string, packets ...string) *fixture {
 	t.Helper()
+	return newUpstreamFixture(t, mode, func(w http.ResponseWriter, _ *http.Request) {
+		for _, packet := range packets {
+			fmt.Fprintf(w, "data: %s\n\n", packet)
+		}
+	})
+}
+
+func newUpstreamFixture(t *testing.T, mode string, messages http.HandlerFunc) *fixture {
+	t.Helper()
 	f := &fixture{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -39,9 +49,7 @@ func newFixture(t *testing.T, mode string, packets ...string) *fixture {
 			fmt.Fprintf(w, `{"uuid":"dialog-%d"}`, f.conversations.Add(1))
 		case strings.HasSuffix(r.URL.Path, "/messages"):
 			w.Header().Set("Content-Type", "text/event-stream")
-			for _, packet := range packets {
-				fmt.Fprintf(w, "data: %s\n\n", packet)
-			}
+			messages(w, r)
 		case strings.HasSuffix(r.URL.Path, "/context_tokens"):
 			io.WriteString(w, `{}`)
 		default:
@@ -85,6 +93,86 @@ func newFixture(t *testing.T, mode string, packets ...string) *fixture {
 
 const finished = `{"uuid":"answer","role":"assistant","finished":true,"content":{"content":"ready"}}`
 const chat = `{"messages":[{"role":"user","content":"question"}]}`
+
+func TestChatCompletionsJoinsHermesSplitCalls(t *testing.T) {
+	var posts atomic.Int64
+	f := newUpstreamFixture(t, "final", func(w http.ResponseWriter, r *http.Request) {
+		var incoming struct {
+			Parent string          `json:"parent_uuid"`
+			Role   string          `json:"role"`
+			Items  json.RawMessage `json:"content"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+			t.Error(err)
+			return
+		}
+		switch posts.Add(1) {
+		case 1:
+			const reply = `{"uuid":"tool-answer","role":"assistant","finished":true,"content":{"tool_calls":[{"id":"batch","function":{"name":"client_lookup","arguments":"{\"volume\":4,\"pages\":[3,8]}"}},{"id":"single","function":{"name":"client_lookup","arguments":"{\"index\":1}"}}]}}`
+			fmt.Fprint(w, "data: "+reply+"\n\n")
+		case 2:
+			var items []naparnik.ToolResult
+			if err := json.Unmarshal(incoming.Items, &items); err != nil {
+				t.Error(err)
+			}
+			if incoming.Parent != "tool-answer" || incoming.Role != "tool" || len(items) != 2 {
+				t.Errorf("wrong branch or results: %+v %s", incoming, incoming.Items)
+			} else {
+				if items[0].ToolCallID != "batch" || items[0].Status != "error" ||
+					items[0].Content != `[{"status":"ok","content":"page 3"},{"status":"error","content":"unavailable","details":{"page":8}}]` {
+					t.Errorf("wrong batch: %+v", items[0])
+				}
+				if items[1].ToolCallID != "single" || items[1].Status != "ok" || items[1].Content != "independent" {
+					t.Errorf("wrong independent result: %+v", items[1])
+				}
+			}
+			fmt.Fprint(w, "data: "+finished+"\n\n")
+		case 3:
+			if incoming.Parent != "answer" || incoming.Role != "user" {
+				t.Errorf("next turn left the original branch: %+v", incoming)
+			}
+			fmt.Fprint(w, "data: "+finished+"\n\n")
+		default:
+			t.Errorf("unexpected upstream POST")
+		}
+	})
+	const user = `{"role":"user","content":"question"}`
+	const calls = `{"role":"assistant","tool_calls":[
+		{"id":"batch","type":"function","function":{"name":"lookup","arguments":"{\"pages\":[3],\"volume\":4}"}},
+		{"id":"hermes-child","type":"function","function":{"name":"lookup","arguments":"{\"volume\":4,\"pages\":[8]}"}},
+		{"id":"single","type":"function","function":{"name":"lookup","arguments":"{\"index\":1}"}}
+	]}`
+	const child = `{"role":"tool","tool_call_id":"hermes-child","content":"unavailable","status":"error","details":{"page":8}}`
+	const single = `{"role":"tool","tool_call_id":"single","content":"independent"}`
+	const parent = `{"role":"tool","tool_call_id":"batch","content":"page 3"}`
+	send := func(messages ...string) *httptest.ResponseRecorder {
+		// Hermes can omit X-Session-Id.
+		return request(f.gateway, "POST", "/v1/chat/completions",
+			`{"messages":[`+strings.Join(messages, ",")+`],"tools":[{"type":"function","function":{"name":"lookup"}}]}`, token, "")
+	}
+	if first := send(user); first.Code != 200 || !strings.Contains(first.Body.String(), "batch") {
+		t.Fatalf("initial call: %d %s", first.Code, first.Body)
+	}
+	for _, invalid := range [][]string{
+		{user, calls, single, parent},
+		{user, calls, child, child, parent},
+		{user, strings.Replace(calls, "[8]", "[9]", 1), child, single, parent},
+		{user, strings.Replace(calls, `volume\":4,\"pages\":[8]`, `volume\":5,\"pages\":[8]`, 1), child, single, parent},
+	} {
+		if result := send(invalid...); result.Code != 400 || !strings.Contains(result.Body.String(), "invalid_tool_results") {
+			t.Fatalf("invalid batch: %d %s", result.Code, result.Body)
+		}
+	}
+	if next := send(user, calls, child, single, parent); next.Code != 200 || !strings.Contains(next.Body.String(), "ready") {
+		t.Fatalf("valid batch: %d %s", next.Code, next.Body)
+	}
+	if next := send(user, calls, child, single, parent, `{"role":"assistant","content":"ready"}`, `{"role":"user","content":"continue"}`); next.Code != 200 {
+		t.Fatalf("next turn: %d %s", next.Code, next.Body)
+	}
+	if posts.Load() != 3 || f.conversations.Load() != 1 {
+		t.Fatalf("posts=%d, conversations=%d", posts.Load(), f.conversations.Load())
+	}
+}
 
 func TestGatewayLogOmitsTextButKeepsTrace(t *testing.T) {
 	f := newFixture(t, "final", finished)

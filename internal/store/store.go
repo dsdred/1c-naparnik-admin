@@ -240,6 +240,7 @@ CREATE TABLE IF NOT EXISTS session_checkpoints (
 	conversation TEXT NOT NULL,
 	parent TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
+	split_fields_json TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (token_id, protocol, session_id, fingerprint)
 );
 CREATE INDEX IF NOT EXISTS idx_checkpoints_session ON session_checkpoints(token_id, protocol, session_id, created_at);
@@ -315,6 +316,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	// У старых записей он пустой — тогда содержимое не сохранялось.
 	_, _ = s.db.Exec(`ALTER TABLE request_log ADD COLUMN prompt TEXT NOT NULL DEFAULT ''`)
 	for _, migration := range []struct{ check, alter string }{
+		{`SELECT count(*) FROM pragma_table_info('session_checkpoints') WHERE name='split_fields_json'`, `ALTER TABLE session_checkpoints ADD COLUMN split_fields_json TEXT NOT NULL DEFAULT ''`},
 		{`SELECT count(*) FROM pragma_table_info('dashboard_users') WHERE name='can_view_request_text'`, `ALTER TABLE dashboard_users ADD COLUMN can_view_request_text INTEGER NOT NULL DEFAULT 0`},
 		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='pending_json'`, `ALTER TABLE sessions ADD COLUMN pending_json TEXT NOT NULL DEFAULT ''`},
 		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='context_json'`, `ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT 'null'`},
@@ -754,13 +756,14 @@ func (s *Store) DeleteAllSessions(ctx context.Context) (int64, error) {
 // продолжать «последний отправленный» диалог вслепую нельзя: точку ищем по тому,
 // что клиент реально прислал.
 type Checkpoint struct {
-	TokenID      int64     `json:"token_id"`
-	Protocol     string    `json:"protocol"`
-	SessionID    string    `json:"session_id"`
-	Fingerprint  string    `json:"fingerprint"`
-	Conversation string    `json:"conversation"`
-	Parent       string    `json:"parent"`
-	CreatedAt    time.Time `json:"created_at"`
+	TokenID         int64     `json:"token_id"`
+	Protocol        string    `json:"protocol"`
+	SessionID       string    `json:"session_id"`
+	Fingerprint     string    `json:"fingerprint"`
+	Conversation    string    `json:"conversation"`
+	Parent          string    `json:"parent"`
+	CreatedAt       time.Time `json:"created_at"`
+	SplitFieldsJSON string    `json:"-"`
 }
 
 // checkpointLimit — сколько последних контрольных точек храним на одну сессию.
@@ -770,11 +773,12 @@ const checkpointLimit = 64
 func (s *Store) SaveCheckpoint(ctx context.Context, cp Checkpoint) error {
 	now := time.Now().Unix()
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO session_checkpoints(token_id, protocol, session_id, fingerprint, conversation, parent, created_at)
-		 VALUES(?,?,?,?,?,?,?)
+		`INSERT INTO session_checkpoints(token_id, protocol, session_id, fingerprint, conversation, parent, created_at, split_fields_json)
+		 VALUES(?,?,?,?,?,?,?,?)
 		 ON CONFLICT(token_id, protocol, session_id, fingerprint) DO UPDATE SET
-		   conversation=excluded.conversation, parent=excluded.parent, created_at=excluded.created_at`,
-		cp.TokenID, cp.Protocol, cp.SessionID, cp.Fingerprint, cp.Conversation, cp.Parent, now); err != nil {
+		   conversation=excluded.conversation, parent=excluded.parent, created_at=excluded.created_at,
+		   split_fields_json=excluded.split_fields_json`,
+		cp.TokenID, cp.Protocol, cp.SessionID, cp.Fingerprint, cp.Conversation, cp.Parent, now, cp.SplitFieldsJSON); err != nil {
 		return err
 	}
 	// Держим только свежие точки: иначе длинный чат растёт без предела.
@@ -807,6 +811,25 @@ func (s *Store) FindCheckpoint(ctx context.Context, tokenID int64, protocol, ses
 	}
 	cp.CreatedAt = time.Unix(created, 0)
 	return cp, true, nil
+}
+
+// SplitCheckpoints returns the metadata needed to reconstruct a client-split call.
+func (s *Store) SplitCheckpoints(ctx context.Context, tokenID int64, protocol, sessionID string) ([]Checkpoint, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT fingerprint, split_fields_json FROM session_checkpoints
+		WHERE token_id=? AND protocol=? AND session_id=? AND split_fields_json<>''`, tokenID, protocol, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var checkpoints []Checkpoint
+	for rows.Next() {
+		var cp Checkpoint
+		if err := rows.Scan(&cp.Fingerprint, &cp.SplitFieldsJSON); err != nil {
+			return nil, err
+		}
+		checkpoints = append(checkpoints, cp)
+	}
+	return checkpoints, rows.Err()
 }
 
 // CountCheckpoints возвращает число точек сессии — для тестов и диагностики.
