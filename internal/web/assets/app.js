@@ -865,7 +865,10 @@ function openDashboardUser(id) {
     <div class="dialog-form-grid">
       <label>Роль<select id="user-role">${userRoleOptions(u.role)}</select></label>
       <label>Новый пароль<input id="user-password" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы сохранить"></label>
-      <label class="row"><input type="checkbox" id="user-disabled" ${u.disabled ? 'checked' : ''}>Отключить вход</label>
+      <label class="inline-label dialog-checkbox">
+        <input type="checkbox" id="user-disabled" ${u.disabled ? 'checked' : ''}>
+        <span>Отключить вход</span>
+      </label>
     </div>
     <p class="field-error" data-dialog-error role="alert" hidden></p>`,
     `<button type="button" class="btn primary" data-dialog-save onclick="saveDashboardUser(${id})">Сохранить</button>`,

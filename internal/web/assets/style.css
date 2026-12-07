@@ -999,6 +999,8 @@ pre {
 .console-dialog-body > * { margin-block: 0; min-width: 0; }
 .console-dialog .dd-list { position: static; margin-top: 6px; max-height: 158px; }
 .dialog-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.dialog-checkbox { justify-self: start; min-height: 24px; cursor: pointer; }
+.dialog-checkbox input[type="checkbox"] { flex: none; width: auto; margin: 0; padding: 0; accent-color: var(--accent); }
 .dialog-section { display: grid; gap: 8px; padding-top: 13px; border-top: 1px solid var(--border-soft); }
 .dialog-section-heading { justify-content: space-between; gap: 8px; }
 .dialog-section > button { justify-self: start; }
