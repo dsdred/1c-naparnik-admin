@@ -72,6 +72,45 @@ func TestKeyLifecycle(t *testing.T) {
 	}
 }
 
+func TestKeyOwnershipMigrationKeepsExistingTokens(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = old.Close() })
+	keyID, err := old.CreateKey(ctx, "старый ключ", "hint", []byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenID, err := old.CreateToken(ctx, Token{KeyID: keyID, Name: "old token", Enabled: true}, "old-hash", "encrypted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `DROP INDEX idx_naparnik_keys_owner;
+		ALTER TABLE naparnik_keys DROP COLUMN owner_id;
+		DROP TABLE dashboard_users;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	key, err := upgraded.GetKey(ctx, keyID)
+	if err != nil || key.OwnerID != 0 || key.Name != "старый ключ" {
+		t.Fatalf("unexpected key after migration: %+v, %v", key, err)
+	}
+	token, err := upgraded.ResolveToken(ctx, "old-hash")
+	if err != nil || token.ID != tokenID || token.KeyID != keyID || !token.Enabled {
+		t.Fatalf("unexpected token after migration: %+v, %v", token, err)
+	}
+}
+
 func TestTokensAndSessions(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

@@ -43,28 +43,36 @@ type Server struct {
 // Handler собирает маршруты админки.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	userRoutes := map[string]bool{}
+	userRoute := func(pattern string, h http.HandlerFunc) {
+		userRoutes[pattern] = true
+		mux.HandleFunc(pattern, h)
+	}
 
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("POST /api/login", s.login)
-	mux.HandleFunc("POST /api/logout", s.logout)
+	userRoute("POST /api/logout", s.logout)
 	mux.HandleFunc("POST /api/password", s.setPassword)
+	mux.HandleFunc("GET /api/users", s.listUsers)
+	mux.HandleFunc("POST /api/users", s.createUser)
+	mux.HandleFunc("PATCH /api/users/{id}", s.updateUser)
 
 	mux.HandleFunc("GET /api/overview", s.overview)
 
-	mux.HandleFunc("GET /api/keys", s.listKeys)
-	mux.HandleFunc("POST /api/keys", s.createKey)
-	mux.HandleFunc("PATCH /api/keys/{id}", s.updateKey)
-	mux.HandleFunc("DELETE /api/keys/{id}", s.deleteKey)
-	mux.HandleFunc("POST /api/keys/{id}/refresh", s.refreshKey)
-	mux.HandleFunc("POST /api/keys/{id}/reveal", s.revealKey)
-	mux.HandleFunc("GET /api/keys/{id}/usage", s.keyUsage)
+	userRoute("GET /api/keys", s.listKeys)
+	userRoute("POST /api/keys", s.createKey)
+	userRoute("PATCH /api/keys/{id}", s.ownedObject(s.updateKey, false))
+	userRoute("DELETE /api/keys/{id}", s.ownedObject(s.deleteKey, false))
+	userRoute("POST /api/keys/{id}/refresh", s.ownedObject(s.refreshKey, false))
+	userRoute("POST /api/keys/{id}/reveal", s.ownedObject(s.revealKey, false))
+	userRoute("GET /api/keys/{id}/usage", s.ownedObject(s.keyUsage, false))
 
-	mux.HandleFunc("GET /api/tokens", s.listTokens)
-	mux.HandleFunc("POST /api/tokens", s.createToken)
-	mux.HandleFunc("PATCH /api/tokens/{id}", s.updateToken)
-	mux.HandleFunc("POST /api/tokens/{id}/revoke", s.revokeToken)
-	mux.HandleFunc("POST /api/tokens/{id}/reveal", s.revealToken)
-	mux.HandleFunc("POST /api/tokens/{id}/rotate", s.rotateToken)
+	userRoute("GET /api/tokens", s.listTokens)
+	userRoute("POST /api/tokens", s.createToken)
+	userRoute("PATCH /api/tokens/{id}", s.ownedObject(s.updateToken, true))
+	userRoute("POST /api/tokens/{id}/revoke", s.ownedObject(s.revokeToken, true))
+	userRoute("POST /api/tokens/{id}/reveal", s.ownedObject(s.revealToken, true))
+	userRoute("POST /api/tokens/{id}/rotate", s.ownedObject(s.rotateToken, true))
 
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("GET /api/sessions/conversation", s.sessionConversation)
@@ -75,8 +83,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/sessions", s.deleteSession)
 	mux.HandleFunc("DELETE /api/sessions/all", s.deleteAllSessions)
 
-	mux.HandleFunc("GET /api/logs", s.logs)
-	mux.HandleFunc("GET /api/logs/export", s.exportLogs)
+	userRoute("GET /api/logs", s.logs)
+	userRoute("GET /api/logs/export", s.exportLogs)
 	mux.HandleFunc("POST /api/logs/purge", s.purgeLogs)
 
 	mux.HandleFunc("GET /api/listeners", s.getListeners)
@@ -97,18 +105,36 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/transfer/export", s.transferExport)
 	mux.HandleFunc("POST /api/transfer/import", s.transferImport)
 
-	return s.middleware(mux)
+	return s.middleware(mux, userRoutes)
 }
 
-func (s *Server) middleware(next http.Handler) http.Handler {
+func (s *Server) middleware(next *http.ServeMux, userRoutes map[string]bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-		public := path == "/api/state" || path == "/api/login" || path == "/api/password"
-		if strings.HasPrefix(path, "/api/") && !public {
-			if !s.Auth.Check(r) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			_, pattern := next.Handler(r)
+			switch pattern {
+			case "POST /api/password", "PATCH /api/users/{id}", "PATCH /api/keys/{id}", "PATCH /api/tokens/{id}", "POST /api/transfer/import":
+				s.Auth.accessMu.Lock()
+				defer s.Auth.accessMu.Unlock()
+			default:
+				s.Auth.accessMu.RLock()
+				defer s.Auth.accessMu.RUnlock()
+			}
+			switch pattern {
+			case "GET /api/state", "POST /api/login", "POST /api/password":
+				next.ServeHTTP(w, r)
+				return
+			}
+			user, ok := s.Auth.Account(r)
+			if !ok {
 				httpx.JSON(w, http.StatusUnauthorized, map[string]any{"error": "Требуется вход в админку"})
 				return
 			}
+			if user.Role != store.RoleAdmin && !userRoutes[pattern] {
+				s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Доступно только администратору"})
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), accountContextKey{}, user))
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				if r.Header.Get("X-Requested-With") == "" {
 					httpx.JSON(w, http.StatusForbidden, map[string]any{"error": "Запрос без заголовка X-Requested-With отклонён"})
@@ -123,16 +149,26 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 // ---------- авторизация ----------
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.Auth.Account(r)
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"initialized":   s.Auth.Initialized(r.Context()),
-		"authenticated": s.Auth.Check(r),
+		"authenticated": ok,
+		"role":          user.Role,
+		"username":      user.Username,
 	})
 }
 
 func (s *Server) setPassword(w http.ResponseWriter, r *http.Request) {
-	if s.Auth.Initialized(r.Context()) && !s.Auth.Check(r) {
-		httpx.JSON(w, http.StatusUnauthorized, map[string]any{"error": "Требуется вход в админку"})
-		return
+	if s.Auth.Initialized(r.Context()) {
+		user, ok := s.Auth.Account(r)
+		if !ok {
+			s.fail(w, &apiError{Status: http.StatusUnauthorized, Message: "Требуется вход в админку"})
+			return
+		}
+		if user.Role != store.RoleAdmin || r.Header.Get("X-Requested-With") == "" {
+			s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Недостаточно прав для смены пароля администратора"})
+			return
+		}
 	}
 	var req struct {
 		Password string `json:"password"`
@@ -156,13 +192,14 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Не удалось разобрать запрос"})
 		return
 	}
-	value, err := s.Auth.Login(r.Context(), req.Password)
+	value, err := s.Auth.LoginUser(r.Context(), normalizeUsername(req.Username), req.Password)
 	if err != nil {
 		status := http.StatusUnauthorized
 		var ae *apiError
@@ -195,7 +232,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 // ---------- ключи ----------
 
 func (s *Server) listKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := s.Store.ListKeys(r.Context())
+	keys, err := s.Store.ListKeysForOwner(r.Context(), ownerFilter(r))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -234,6 +271,7 @@ func (s *Server) normalizeHints(ctx context.Context, keys []store.Key) {
 
 func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		OwnerID     *int64 `json:"owner_id"`
 		Name        string `json:"name"`
 		Key         string `json:"key"`
 		TariffLabel string `json:"tariff_label"`
@@ -251,7 +289,19 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 		req.Name = "Ключ " + time.Now().Format("02.01.2006 15:04")
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	if busy, err := s.Store.KeyNameExists(r.Context(), req.Name, 0); err != nil {
+	owner := ownerFilter(r)
+	if req.OwnerID != nil {
+		if owner != 0 {
+			s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Менять владельца может только администратор"})
+			return
+		}
+		owner = *req.OwnerID
+		if err := s.validateOwner(r.Context(), owner); err != nil {
+			s.fail(w, err)
+			return
+		}
+	}
+	if busy, err := s.Store.KeyNameExistsForOwner(r.Context(), req.Name, 0, ownerFilter(r)); err != nil {
 		s.fail(w, err)
 		return
 	} else if busy {
@@ -266,13 +316,10 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hint := secrets.KeyHint(req.Key)
-	id, err := s.Store.CreateKey(r.Context(), req.Name, hint, enc)
+	id, err := s.Store.CreateOwnedKey(r.Context(), req.Name, hint, req.TariffLabel, enc, owner)
 	if err != nil {
 		s.fail(w, err)
 		return
-	}
-	if req.TariffLabel != "" {
-		_ = s.Store.UpdateKey(r.Context(), id, store.KeyUpdate{Name: req.Name, TariffLabel: req.TariffLabel})
 	}
 	// Сразу проверяем ключ, чтобы в списке был статус и бюджет.
 	go func() {
@@ -300,6 +347,7 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		OwnerID         *int64                 `json:"owner_id"`
 		Name            *string                `json:"name"`
 		TariffLabel     *string                `json:"tariff_label"`
 		Disabled        *bool                  `json:"disabled"`
@@ -309,6 +357,16 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Не удалось разобрать запрос"})
 		return
+	}
+	if ownerFilter(r) > 0 && (req.OwnerID != nil || req.ServerToolRules != nil) {
+		s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Владелец и правила серверных инструментов меняются администратором"})
+		return
+	}
+	if req.OwnerID != nil {
+		if err := s.validateOwner(r.Context(), *req.OwnerID); err != nil {
+			s.fail(w, err)
+			return
+		}
 	}
 	if err := req.ServerToolRules.Validate(); err != nil {
 		httpx.JSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -331,7 +389,7 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 	if req.Name != nil {
 		name = strings.TrimSpace(*req.Name)
 		if name != key.Name {
-			if busy, err := s.Store.KeyNameExists(r.Context(), name, id); err != nil {
+			if busy, err := s.Store.KeyNameExistsForOwner(r.Context(), name, id, ownerFilter(r)); err != nil {
 				s.fail(w, err)
 				return
 			} else if busy {
@@ -351,7 +409,7 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 		disabled = *req.Disabled
 	}
 	if err := s.Store.UpdateKey(r.Context(), id, store.KeyUpdate{
-		Name: name, TariffLabel: tariff, Disabled: disabled,
+		Name: name, TariffLabel: tariff, Disabled: disabled, OwnerID: req.OwnerID,
 		ServerToolRules: req.ServerToolRules, Secret: encrypted, Hint: hint,
 	}); err != nil {
 		s.fail(w, err)
@@ -441,11 +499,12 @@ func (s *Server) keyUsage(w http.ResponseWriter, r *http.Request) {
 // ---------- токены ----------
 
 func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
-	var keyID int64
-	if v := r.URL.Query().Get("key_id"); v != "" {
-		keyID, _ = strconv.ParseInt(v, 10, 64)
+	keyID, err := parseOptInt64(r.URL.Query(), "key_id")
+	if err != nil {
+		s.fail(w, &apiError{Status: http.StatusBadRequest, Message: err.Error()})
+		return
 	}
-	tokens, err := s.Store.ListTokens(r.Context(), keyID)
+	tokens, err := s.Store.ListTokensForOwner(r.Context(), keyID, ownerFilter(r))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -470,6 +529,10 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.KeyID == 0 {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Не указан ключ Напарника"})
+		return
+	}
+	if err := s.requireKeyOwner(r, req.KeyID); err != nil {
+		s.fail(w, err)
 		return
 	}
 	if _, err := s.Store.GetKey(r.Context(), req.KeyID); err != nil {
@@ -512,7 +575,7 @@ func (s *Server) updateToken(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Неверный id"})
 		return
 	}
-	tokens, err := s.Store.ListTokens(r.Context(), 0)
+	tokens, err := s.Store.ListTokensForOwner(r.Context(), 0, ownerFilter(r))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -541,6 +604,10 @@ func (s *Server) updateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.KeyID != nil && *req.KeyID != cur.KeyID {
+		if err := s.requireKeyOwner(r, *req.KeyID); err != nil {
+			s.fail(w, err)
+			return
+		}
 		if _, err := s.Store.GetKey(r.Context(), *req.KeyID); err != nil {
 			httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Ключ Напарника не найден"})
 			return
@@ -718,6 +785,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	f.OwnerID = ownerFilter(r)
 	f.Limit = atoiDefault(q.Get("limit"), 50)
 	f.Offset = atoiDefault(q.Get("offset"), 0)
 	entries, total, err := s.Store.QueryLog(r.Context(), f)
@@ -875,13 +943,14 @@ func (s *Server) exportLogs(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	f.OwnerID = ownerFilter(r)
 	f.All = true
 	entries, _, err := s.Store.QueryLog(r.Context(), f)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	tokens, err := s.Store.ListTokens(r.Context(), 0)
+	tokens, err := s.Store.ListTokensForOwner(r.Context(), 0, f.OwnerID)
 	if err != nil {
 		s.fail(w, err)
 		return

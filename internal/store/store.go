@@ -27,6 +27,7 @@ type Store struct {
 
 // Key — ключ Напарника (секрет хранится в зашифрованном виде).
 type Key struct {
+	OwnerID         int64                  `json:"owner_id"`
 	ServerToolRules config.ServerToolRules `json:"server_tool_rules,omitempty"`
 	ID              int64                  `json:"id"`
 	Name            string                 `json:"name"`
@@ -175,6 +176,14 @@ func (s *Store) Close() error { return errors.Join(s.touchDB.Close(), s.db.Close
 
 func (s *Store) migrate() error {
 	const schema = `
+CREATE TABLE IF NOT EXISTS dashboard_users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL CHECK(role IN ('admin', 'user')),
+    password_hash TEXT NOT NULL,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1
+);
 CREATE TABLE IF NOT EXISTS naparnik_keys (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
@@ -303,6 +312,7 @@ CREATE TABLE IF NOT EXISTS settings (
 		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='context_json'`, `ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT 'null'`},
 		{`SELECT count(*) FROM pragma_table_info('request_log') WHERE name='trace_json'`, `ALTER TABLE request_log ADD COLUMN trace_json TEXT NOT NULL DEFAULT ''`},
 		{`SELECT count(*) FROM pragma_table_info('naparnik_keys') WHERE name='tool_rules_json'`, `ALTER TABLE naparnik_keys ADD COLUMN tool_rules_json TEXT NOT NULL DEFAULT '{}'`},
+		{`SELECT count(*) FROM pragma_table_info('naparnik_keys') WHERE name='owner_id'`, `ALTER TABLE naparnik_keys ADD COLUMN owner_id INTEGER REFERENCES dashboard_users(id)`},
 	} {
 		var exists int
 		if err := s.db.QueryRow(migration.check).Scan(&exists); err != nil {
@@ -317,16 +327,21 @@ CREATE TABLE IF NOT EXISTS settings (
 			}
 		}
 	}
-	return nil
+	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_naparnik_keys_owner ON naparnik_keys(owner_id)`)
+	return err
 }
 
 // ---------- ключи ----------
 
 // CreateKey добавляет ключ Напарника.
 func (s *Store) CreateKey(ctx context.Context, name, hint string, enc []byte) (int64, error) {
+	return s.CreateOwnedKey(ctx, name, hint, "", enc, 0)
+}
+
+func (s *Store) CreateOwnedKey(ctx context.Context, name, hint, tariff string, enc []byte, ownerID int64) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO naparnik_keys(name, key_enc, key_hint, created_at) VALUES(?,?,?,?)`,
-		name, enc, hint, time.Now().Unix())
+		`INSERT INTO naparnik_keys(name,key_enc,key_hint,created_at,tariff_label,owner_id) VALUES(?,?,?,?,?,NULLIF(?,0))`,
+		name, enc, hint, time.Now().Unix(), tariff, ownerID)
 	if err != nil {
 		return 0, err
 	}
@@ -336,7 +351,12 @@ func (s *Store) CreateKey(ctx context.Context, name, hint string, enc []byte) (i
 // KeyNameExists сообщает, занято ли название ключа.
 // Сравнение без учёта регистра делается в Go: SQLite lower() сворачивает только латиницу.
 func (s *Store) KeyNameExists(ctx context.Context, name string, exceptID int64) (bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM naparnik_keys WHERE id<>?`, exceptID)
+	return s.KeyNameExistsForOwner(ctx, name, exceptID, 0)
+}
+
+func (s *Store) KeyNameExistsForOwner(ctx context.Context, name string, exceptID, ownerID int64) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM naparnik_keys WHERE id<>? AND (?=0 OR owner_id=?)`,
+		exceptID, ownerID, ownerID)
 	if err != nil {
 		return false, err
 	}
@@ -363,9 +383,13 @@ func (s *Store) UpdateKeyHint(ctx context.Context, id int64, hint string) error 
 
 // ListKeys возвращает все ключи без секретов.
 func (s *Store) ListKeys(ctx context.Context) ([]Key, error) {
+	return s.ListKeysForOwner(ctx, 0)
+}
+
+func (s *Store) ListKeysForOwner(ctx context.Context, ownerID int64) ([]Key, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json
-		 FROM naparnik_keys ORDER BY id`)
+		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json, COALESCE(owner_id,0)
+		 FROM naparnik_keys WHERE (?=0 OR owner_id=?) ORDER BY id`, ownerID, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +408,7 @@ func (s *Store) ListKeys(ctx context.Context) ([]Key, error) {
 // GetKey возвращает ключ по id.
 func (s *Store) GetKey(ctx context.Context, id int64) (Key, error) {
 	return scanKey(s.db.QueryRowContext(ctx,
-		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json
+		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json, COALESCE(owner_id,0)
 		 FROM naparnik_keys WHERE id=?`, id))
 }
 
@@ -393,7 +417,7 @@ func scanKey(row interface{ Scan(...any) error }) (Key, error) {
 	var created int64
 	var disabled int
 	var rules []byte
-	err := row.Scan(&k.ID, &k.Name, &k.KeyHint, &k.TariffLabel, &k.Status, &k.StatusText, &disabled, &created, &rules)
+	err := row.Scan(&k.ID, &k.Name, &k.KeyHint, &k.TariffLabel, &k.Status, &k.StatusText, &disabled, &created, &rules, &k.OwnerID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return k, ErrNotFound
 	}
@@ -432,6 +456,7 @@ func (s *Store) UpdateKeyStatus(ctx context.Context, id int64, status, text stri
 }
 
 type KeyUpdate struct {
+	OwnerID           *int64
 	Name, TariffLabel string
 	Disabled          bool
 	ServerToolRules   config.ServerToolRules
@@ -454,8 +479,10 @@ func (s *Store) UpdateKey(ctx context.Context, id int64, update KeyUpdate) error
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE naparnik_keys SET name=?, tariff_label=?, disabled=?,
 		tool_rules_json=COALESCE(?,tool_rules_json), key_enc=COALESCE(?,key_enc), key_hint=COALESCE(?,key_hint),
-		status=CASE WHEN ? THEN 'unknown' ELSE status END, status_text=CASE WHEN ? THEN '' ELSE status_text END WHERE id=?`,
-		update.Name, update.TariffLabel, boolInt(update.Disabled), encodedRules, secret, hint, secret != nil, secret != nil, id)
+		status=CASE WHEN ? THEN 'unknown' ELSE status END, status_text=CASE WHEN ? THEN '' ELSE status_text END,
+		owner_id=CASE WHEN ? THEN NULLIF(?,0) ELSE owner_id END WHERE id=?`,
+		update.Name, update.TariffLabel, boolInt(update.Disabled), encodedRules, secret, hint, secret != nil, secret != nil,
+		update.OwnerID != nil, update.OwnerID, id)
 	return err
 }
 
@@ -481,12 +508,20 @@ func (s *Store) CreateToken(ctx context.Context, t Token, hash, enc string) (int
 
 // ListTokens возвращает токены, при необходимости — только для одного ключа.
 func (s *Store) ListTokens(ctx context.Context, keyID int64) ([]Token, error) {
+	return s.ListTokensForOwner(ctx, keyID, 0)
+}
+
+func (s *Store) ListTokensForOwner(ctx context.Context, keyID, ownerID int64) ([]Token, error) {
 	q := `SELECT id, key_id, name, provider, prefix, stream_mode, server_tools, enabled, created_at, last_used_at, revoked_at,
-		secret_enc<>'' FROM tokens`
+		secret_enc<>'' FROM tokens WHERE 1=1`
 	args := []any{}
 	if keyID > 0 {
-		q += ` WHERE key_id=?`
+		q += ` AND key_id=?`
 		args = append(args, keyID)
+	}
+	if ownerID > 0 {
+		q += ` AND key_id IN (SELECT id FROM naparnik_keys WHERE owner_id=?)`
+		args = append(args, ownerID)
 	}
 	q += ` ORDER BY id`
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -951,6 +986,7 @@ func (s *Store) PurgeLog(ctx context.Context, before time.Time) (int64, error) {
 
 // LogFilter — фильтр журнала.
 type LogFilter struct {
+	OwnerID     int64
 	KeyID       int64
 	TokenID     int64
 	Protocol    string
@@ -970,6 +1006,10 @@ type LogFilter struct {
 func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, error) {
 	where := "WHERE 1=1"
 	args := []any{}
+	if f.OwnerID > 0 {
+		where += ` AND key_id IN (SELECT id FROM naparnik_keys WHERE owner_id=?)`
+		args = append(args, f.OwnerID)
+	}
 	if f.KeyID > 0 {
 		where += " AND key_id=?"
 		args = append(args, f.KeyID)
@@ -1017,8 +1057,12 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
+	privateFields := "prompt, trace_json"
+	if f.OwnerID > 0 {
+		privateFields = "'', ''"
+	}
 	q := `SELECT id, ts, token_id, key_id, protocol, model, status, error_type,
-	         prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, prompt, trace_json
+	         prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, ` + privateFields + `
 	      FROM request_log ` + where + ` ORDER BY ts DESC, id DESC`
 	params := args
 	if !f.All {

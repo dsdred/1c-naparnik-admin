@@ -7,8 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"naparnikadmin/internal/secrets"
@@ -21,10 +25,12 @@ const (
 	sessionTTL = 12 * time.Hour
 )
 
-// Auth проверяет пароль администратора и сессионную cookie.
+// Auth проверяет учётные записи панели управления и сессионные cookie.
 type Auth struct {
 	store *store.Store
 	key   []byte
+	// Все слушатели админки используют один замок, в том числе при перезагрузке.
+	accessMu sync.RWMutex
 }
 
 // NewAuth создаёт проверку доступа на основе мастер-ключа.
@@ -36,7 +42,7 @@ func NewAuth(st *store.Store, masterKey []byte) *Auth {
 // Initialized сообщает, задан ли пароль.
 func (a *Auth) Initialized(ctx context.Context) bool {
 	_, err := a.store.GetSetting(ctx, settingKey)
-	return err == nil
+	return !errors.Is(err, store.ErrNotFound)
 }
 
 // SetPassword задаёт (или меняет) пароль администратора.
@@ -53,50 +59,73 @@ func (a *Auth) SetPassword(ctx context.Context, password string) error {
 
 // Login сверяет пароль и возвращает значение cookie.
 func (a *Auth) Login(ctx context.Context, password string) (string, error) {
-	hash, err := a.store.GetSetting(ctx, settingKey)
-	if err != nil {
-		return "", errNoPassword
+	return a.LoginUser(ctx, "", password)
+}
+
+func (a *Auth) account(ctx context.Context, id int64) (store.User, error) {
+	if id != 0 {
+		return a.store.GetUser(ctx, id)
 	}
-	if !secrets.VerifyPassword(password, hash) {
+	hash, err := a.store.GetSetting(ctx, settingKey)
+	return store.User{Username: "admin", Role: store.RoleAdmin, Hash: hash}, err
+}
+
+func (a *Auth) LoginUser(ctx context.Context, username, password string) (string, error) {
+	var user store.User
+	var err error
+	if username == "" || username == "admin" {
+		user, err = a.account(ctx, 0)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", errNoPassword
+		}
+	} else {
+		user, err = a.store.UserByName(ctx, username)
+	}
+	if err != nil {
 		return "", errBadPassword
 	}
-	return a.issue(), nil
-}
-
-func (a *Auth) issue() string {
+	if user.Disabled || !validRole(user.Role) || !secrets.VerifyPassword(password, user.Hash) {
+		return "", errBadPassword
+	}
 	exp := time.Now().Add(sessionTTL).Unix()
-	payload := base64.RawURLEncoding.EncodeToString([]byte(itoa(exp)))
-	return payload + "." + a.sign(payload)
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%d:%d", user.ID, exp)))
+	return payload + "." + a.sign(payload, user), nil
 }
 
-func (a *Auth) sign(payload string) string {
+func (a *Auth) sign(payload string, user store.User) string {
 	mac := hmac.New(sha256.New, a.key)
-	mac.Write([]byte(payload))
+	fmt.Fprintf(mac, "%s:%d:%s:%s", payload, user.Revision, user.Role, user.Hash)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// Check проверяет cookie запроса.
-func (a *Auth) Check(r *http.Request) bool {
+// Account проверяет cookie и актуальное состояние учётной записи.
+func (a *Auth) Account(r *http.Request) (store.User, bool) {
 	c, err := r.Cookie(cookieName)
 	if err != nil {
-		return false
+		return store.User{}, false
 	}
 	parts := strings.SplitN(c.Value, ".", 2)
 	if len(parts) != 2 {
-		return false
-	}
-	if !hmac.Equal([]byte(a.sign(parts[0])), []byte(parts[1])) {
-		return false
+		return store.User{}, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return false
+		return store.User{}, false
 	}
-	exp, err := parseInt(string(raw))
-	if err != nil {
-		return false
+	idText, expText, ok := strings.Cut(string(raw), ":")
+	if !ok {
+		return store.User{}, false
 	}
-	return time.Now().Unix() < exp
+	id, idErr := strconv.ParseInt(idText, 10, 64)
+	exp, expErr := strconv.ParseInt(expText, 10, 64)
+	if idErr != nil || id < 0 || expErr != nil || time.Now().Unix() >= exp {
+		return store.User{}, false
+	}
+	user, err := a.account(r.Context(), id)
+	if err != nil || user.Disabled || !validRole(user.Role) || !hmac.Equal([]byte(a.sign(parts[0], user)), []byte(parts[1])) {
+		return store.User{}, false
+	}
+	return user, true
 }
 
 // isHTTPS сообщает, пришёл ли запрос по защищённому соединению. Учитывается
@@ -131,34 +160,6 @@ func ClearCookie(w http.ResponseWriter, r *http.Request) {
 		Name: cookieName, Value: "", Path: "/", HttpOnly: true,
 		Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode, MaxAge: -1,
 	})
-}
-
-func itoa(v int64) string {
-	if v == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + v%10)
-		v /= 10
-	}
-	return string(buf[i:])
-}
-
-func parseInt(s string) (int64, error) {
-	var v int64
-	if s == "" {
-		return 0, errBadPassword
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return 0, errBadPassword
-		}
-		v = v*10 + int64(r-'0')
-	}
-	return v, nil
 }
 
 var (
