@@ -88,9 +88,16 @@ func TestKeyOwnershipMigrationKeepsExistingTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := old.db.ExecContext(ctx, `DROP INDEX idx_naparnik_keys_owner;
-		ALTER TABLE naparnik_keys DROP COLUMN owner_id;
-		DROP TABLE dashboard_users;`); err != nil {
+	owner, err := old.CreateUser(ctx, User{Username: "original-owner", Role: RoleUser, Hash: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `DROP TABLE naparnik_key_owners;
+		ALTER TABLE naparnik_keys ADD COLUMN owner_id INTEGER REFERENCES dashboard_users(id);
+		CREATE INDEX idx_naparnik_keys_owner ON naparnik_keys(owner_id);`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `UPDATE naparnik_keys SET owner_id=? WHERE id=?`, owner.ID, keyID); err != nil {
 		t.Fatal(err)
 	}
 	if err := old.Close(); err != nil {
@@ -102,7 +109,7 @@ func TestKeyOwnershipMigrationKeepsExistingTokens(t *testing.T) {
 	}
 	defer upgraded.Close()
 	key, err := upgraded.GetKey(ctx, keyID)
-	if err != nil || key.OwnerID != 0 || key.Name != "старый ключ" {
+	if err != nil || len(key.OwnerIDs) != 1 || key.OwnerIDs[0] != owner.ID || key.Name != "старый ключ" {
 		t.Fatalf("unexpected key after migration: %+v, %v", key, err)
 	}
 	token, err := upgraded.ResolveToken(ctx, "old-hash")

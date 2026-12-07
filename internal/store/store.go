@@ -27,7 +27,7 @@ type Store struct {
 
 // Key — ключ Напарника (секрет хранится в зашифрованном виде).
 type Key struct {
-	OwnerID         int64                  `json:"owner_id"`
+	OwnerIDs        []int64                `json:"owner_ids"`
 	ServerToolRules config.ServerToolRules `json:"server_tool_rules,omitempty"`
 	ID              int64                  `json:"id"`
 	Name            string                 `json:"name"`
@@ -196,6 +196,12 @@ CREATE TABLE IF NOT EXISTS naparnik_keys (
 	tool_rules_json TEXT NOT NULL DEFAULT '{}',
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS naparnik_key_owners (
+	key_id INTEGER NOT NULL REFERENCES naparnik_keys(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES dashboard_users(id) ON DELETE CASCADE,
+	PRIMARY KEY(key_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_naparnik_key_owners_user ON naparnik_key_owners(user_id,key_id);
 CREATE TABLE IF NOT EXISTS tokens (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	key_id INTEGER NOT NULL REFERENCES naparnik_keys(id) ON DELETE CASCADE,
@@ -312,7 +318,6 @@ CREATE TABLE IF NOT EXISTS settings (
 		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='context_json'`, `ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT 'null'`},
 		{`SELECT count(*) FROM pragma_table_info('request_log') WHERE name='trace_json'`, `ALTER TABLE request_log ADD COLUMN trace_json TEXT NOT NULL DEFAULT ''`},
 		{`SELECT count(*) FROM pragma_table_info('naparnik_keys') WHERE name='tool_rules_json'`, `ALTER TABLE naparnik_keys ADD COLUMN tool_rules_json TEXT NOT NULL DEFAULT '{}'`},
-		{`SELECT count(*) FROM pragma_table_info('naparnik_keys') WHERE name='owner_id'`, `ALTER TABLE naparnik_keys ADD COLUMN owner_id INTEGER REFERENCES dashboard_users(id)`},
 	} {
 		var exists int
 		if err := s.db.QueryRow(migration.check).Scan(&exists); err != nil {
@@ -327,25 +332,33 @@ CREATE TABLE IF NOT EXISTS settings (
 			}
 		}
 	}
-	_, err = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_naparnik_keys_owner ON naparnik_keys(owner_id)`)
-	return err
+	return s.migrateKeyOwners()
 }
 
 // ---------- ключи ----------
 
 // CreateKey добавляет ключ Напарника.
 func (s *Store) CreateKey(ctx context.Context, name, hint string, enc []byte) (int64, error) {
-	return s.CreateOwnedKey(ctx, name, hint, "", enc, 0)
+	return s.CreateOwnedKey(ctx, name, hint, "", enc, nil)
 }
 
-func (s *Store) CreateOwnedKey(ctx context.Context, name, hint, tariff string, enc []byte, ownerID int64) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO naparnik_keys(name,key_enc,key_hint,created_at,tariff_label,owner_id) VALUES(?,?,?,?,?,NULLIF(?,0))`,
-		name, enc, hint, time.Now().Unix(), tariff, ownerID)
+func (s *Store) CreateOwnedKey(ctx context.Context, name, hint, tariff string, enc []byte, owners []int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	defer tx.Rollback()
+	var id int64
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO naparnik_keys(name,key_enc,key_hint,created_at,tariff_label) VALUES(?,?,?,?,?) RETURNING id`,
+		name, enc, hint, time.Now().Unix(), tariff).Scan(&id)
+	if err != nil {
+		return 0, err
+	}
+	if err := insertKeyOwners(ctx, tx, id, owners); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 // KeyNameExists сообщает, занято ли название ключа.
@@ -355,7 +368,8 @@ func (s *Store) KeyNameExists(ctx context.Context, name string, exceptID int64) 
 }
 
 func (s *Store) KeyNameExistsForOwner(ctx context.Context, name string, exceptID, ownerID int64) (bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM naparnik_keys WHERE id<>? AND (?=0 OR owner_id=?)`,
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM naparnik_keys
+		WHERE id<>? AND (?=0 OR id IN (SELECT key_id FROM naparnik_key_owners WHERE user_id=?))`,
 		exceptID, ownerID, ownerID)
 	if err != nil {
 		return false, err
@@ -388,8 +402,8 @@ func (s *Store) ListKeys(ctx context.Context) ([]Key, error) {
 
 func (s *Store) ListKeysForOwner(ctx context.Context, ownerID int64) ([]Key, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json, COALESCE(owner_id,0)
-		 FROM naparnik_keys WHERE (?=0 OR owner_id=?) ORDER BY id`, ownerID, ownerID)
+		`SELECT `+keyColumns+` FROM naparnik_keys
+		 WHERE (?=0 OR id IN (SELECT key_id FROM naparnik_key_owners WHERE user_id=?)) ORDER BY id`, ownerID, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -408,16 +422,15 @@ func (s *Store) ListKeysForOwner(ctx context.Context, ownerID int64) ([]Key, err
 // GetKey возвращает ключ по id.
 func (s *Store) GetKey(ctx context.Context, id int64) (Key, error) {
 	return scanKey(s.db.QueryRowContext(ctx,
-		`SELECT id, name, key_hint, tariff_label, status, status_text, disabled, created_at, tool_rules_json, COALESCE(owner_id,0)
-		 FROM naparnik_keys WHERE id=?`, id))
+		`SELECT `+keyColumns+` FROM naparnik_keys WHERE id=?`, id))
 }
 
 func scanKey(row interface{ Scan(...any) error }) (Key, error) {
 	var k Key
 	var created int64
 	var disabled int
-	var rules []byte
-	err := row.Scan(&k.ID, &k.Name, &k.KeyHint, &k.TariffLabel, &k.Status, &k.StatusText, &disabled, &created, &rules, &k.OwnerID)
+	var rules, owners []byte
+	err := row.Scan(&k.ID, &k.Name, &k.KeyHint, &k.TariffLabel, &k.Status, &k.StatusText, &disabled, &created, &rules, &owners)
 	if errors.Is(err, sql.ErrNoRows) {
 		return k, ErrNotFound
 	}
@@ -426,6 +439,9 @@ func scanKey(row interface{ Scan(...any) error }) (Key, error) {
 	}
 	k.Disabled = disabled != 0
 	k.CreatedAt = time.Unix(created, 0)
+	if err := json.Unmarshal(owners, &k.OwnerIDs); err != nil {
+		return k, err
+	}
 	return k, json.Unmarshal(rules, &k.ServerToolRules)
 }
 
@@ -456,7 +472,7 @@ func (s *Store) UpdateKeyStatus(ctx context.Context, id int64, status, text stri
 }
 
 type KeyUpdate struct {
-	OwnerID           *int64
+	OwnerIDs          *[]int64
 	Name, TariffLabel string
 	Disabled          bool
 	ServerToolRules   config.ServerToolRules
@@ -477,13 +493,26 @@ func (s *Store) UpdateKey(ctx context.Context, id int64, update KeyUpdate) error
 	if len(update.Secret) != 0 {
 		secret, hint = update.Secret, update.Hint
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE naparnik_keys SET name=?, tariff_label=?, disabled=?,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE naparnik_keys SET name=?, tariff_label=?, disabled=?,
 		tool_rules_json=COALESCE(?,tool_rules_json), key_enc=COALESCE(?,key_enc), key_hint=COALESCE(?,key_hint),
-		status=CASE WHEN ? THEN 'unknown' ELSE status END, status_text=CASE WHEN ? THEN '' ELSE status_text END,
-		owner_id=CASE WHEN ? THEN NULLIF(?,0) ELSE owner_id END WHERE id=?`,
-		update.Name, update.TariffLabel, boolInt(update.Disabled), encodedRules, secret, hint, secret != nil, secret != nil,
-		update.OwnerID != nil, update.OwnerID, id)
-	return err
+		status=CASE WHEN ? THEN 'unknown' ELSE status END, status_text=CASE WHEN ? THEN '' ELSE status_text END WHERE id=?`,
+		update.Name, update.TariffLabel, boolInt(update.Disabled), encodedRules, secret, hint, secret != nil, secret != nil, id); err != nil {
+		return err
+	}
+	if update.OwnerIDs != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM naparnik_key_owners WHERE key_id=?`, id); err != nil {
+			return err
+		}
+		if err := insertKeyOwners(ctx, tx, id, *update.OwnerIDs); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // DeleteKey удаляет ключ вместе с токенами и сессиями (каскадом).
@@ -520,7 +549,7 @@ func (s *Store) ListTokensForOwner(ctx context.Context, keyID, ownerID int64) ([
 		args = append(args, keyID)
 	}
 	if ownerID > 0 {
-		q += ` AND key_id IN (SELECT id FROM naparnik_keys WHERE owner_id=?)`
+		q += ` AND key_id IN (SELECT key_id FROM naparnik_key_owners WHERE user_id=?)`
 		args = append(args, ownerID)
 	}
 	q += ` ORDER BY id`
@@ -1007,7 +1036,7 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 	where := "WHERE 1=1"
 	args := []any{}
 	if f.OwnerID > 0 {
-		where += ` AND key_id IN (SELECT id FROM naparnik_keys WHERE owner_id=?)`
+		where += ` AND key_id IN (SELECT key_id FROM naparnik_key_owners WHERE user_id=?)`
 		args = append(args, f.OwnerID)
 	}
 	if f.KeyID > 0 {

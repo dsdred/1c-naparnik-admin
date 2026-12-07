@@ -756,7 +756,7 @@ async function renderKeys(main, revision) {
         <label>Название<input id="kname" placeholder="Например, «Отдел разработки»"></label>
         <label>Ключ<input id="kkey" type="password" autocomplete="off" placeholder="Ключ из code.1c.ai"></label>
         <label>Тариф${ddHTML('ktariff', tariffOpts(''), '')}</label>
-        ${keyOwnerField('kowner', 0)}
+        ${keyOwnersField('kowners', [])}
         <button type="button" class="btn primary" onclick="addKey()">Сохранить ключ</button>
       </div>
     </section>
@@ -772,7 +772,7 @@ async function renderKeys(main, revision) {
             return `
             <tr>
               <td><button type="button" class="console-link" onclick="openKey(${k.id})">${esc(k.name)}</button>
-                ${state.role === 'admin' ? `<span class="small muted entity-key-hint">${esc(keyOwnerName(k.owner_id))}</span>` : ''}</td>
+                ${state.role === 'admin' ? `<span class="small muted entity-key-hint">${esc(keyOwnerNames(k.owner_ids))}</span>` : ''}</td>
               <td><span class="badge ${dot[0]}" title="${esc(tip)}">${esc(dot[1])}</span></td>
               <td class="small muted" data-label="Тариф">${esc(k.tariff_label || '—')}</td>
               <td data-label="Токенов">${tokens.filter((t) => t.key_id === k.id).length}</td>
@@ -790,17 +790,29 @@ async function renderKeys(main, revision) {
     </div>`;
 }
 
-function keyOwnerName(id) {
-  return state.users.find((u) => u.id === id)?.username || 'Администраторы';
+function keyOwnerNames(ownerIDs) {
+  const names = state.users.filter((u) => ownerIDs.includes(u.id)).map((u) => u.username);
+  return names.length ? names.join(', ') : 'Администраторы';
 }
 
-function keyOwnerField(id, ownerID) {
+function keyOwnersField(id, ownerIDs) {
   if (state.role !== 'admin') return '';
-  return `<label>Владелец<select id="${id}">
-    <option value="0">Администраторы</option>
-    ${state.users.map((u) => `<option value="${u.id}" ${u.id === ownerID ? 'selected' : ''}>
-      ${esc(u.username)}${u.disabled ? ' (отключён)' : ''}</option>`).join('')}
-  </select></label>`;
+  return `<fieldset id="${id}" class="key-owners">
+    <legend>Владельцы</legend>
+    <p class="muted small">Без выбранных владельцев ключ доступен администраторам.</p>
+    <div class="key-owner-options">
+      ${state.users.map((u) => `<label class="inline-label dialog-checkbox">
+        <input type="checkbox" value="${u.id}" ${ownerIDs.includes(u.id) ? 'checked' : ''}>
+        <span>${esc(u.username)}${u.disabled ? ' (отключён)' : ''}</span>
+      </label>`).join('') || '<span class="muted small">Сначала создайте пользователя.</span>'}
+    </div>
+  </fieldset>`;
+}
+
+function readKeyOwners(id) {
+  const field = document.getElementById(id);
+  if (!field) return undefined;
+  return [...field.querySelectorAll('input:checked')].map((checkbox) => Number(checkbox.value));
 }
 
 const USER_ROLES = { user: 'Пользователь', admin: 'Администратор' };
@@ -960,9 +972,7 @@ async function addKey() {
   const key = document.getElementById('kkey').value.trim();
   const tariff = ddValue('ktariff');
   if (!key) return toast('Вставьте ключ Напарника', true);
-  const body = { name, key, tariff_label: tariff };
-  const owner = document.getElementById('kowner');
-  if (owner) body.owner_id = Number(owner.value);
+  const body = { name, key, tariff_label: tariff, owner_ids: readKeyOwners('kowners') };
   try {
     await api('/api/keys', { method: 'POST', body });
     toast('Ключ добавлен');
@@ -1013,7 +1023,7 @@ async function openKeyEdit(id) {
       <div class="dialog-form-grid">
         <label>Название<input id="e_name" value="${esc(k.name)}"></label>
         <label>Тариф${ddHTML('e_tariff', tariffOpts(k.tariff_label), k.tariff_label || '')}</label>
-        ${keyOwnerField('e_owner', k.owner_id)}
+        ${keyOwnersField('e_owners', k.owner_ids)}
       </div>
       <section class="dialog-section">
         <div class="row dialog-section-heading"><h3>Доступ</h3>
@@ -1073,9 +1083,7 @@ async function saveKeyEdit(id) {
   const tariff = ddValue('e_tariff');
   const field = wrap.querySelector('#e_key');
   const keyVal = field.value.trim();
-  const body = { name, tariff_label: tariff };
-  const owner = wrap.querySelector('#e_owner');
-  if (owner) body.owner_id = Number(owner.value);
+  const body = { name, tariff_label: tariff, owner_ids: readKeyOwners('e_owners') };
   const rules = wrap.querySelector('[data-server-tool-rules]');
   if (rules) body.server_tool_rules = readServerToolRules(rules);
   if (!field.readOnly && keyVal && keyVal !== wrap.dataset.secret) body.key = keyVal;

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"naparnikadmin/internal/httpx"
@@ -33,7 +34,7 @@ func (s *Server) requireKeyOwner(r *http.Request, id int64) error {
 		if err != nil {
 			return err
 		}
-		if key.OwnerID != owner {
+		if !slices.Contains(key.OwnerIDs, owner) {
 			return store.ErrNotFound
 		}
 	}
@@ -63,15 +64,21 @@ func (s *Server) ownedObject(next http.HandlerFunc, token bool) http.HandlerFunc
 	}
 }
 
-func (s *Server) validateOwner(ctx context.Context, id int64) error {
-	if id == 0 {
-		return nil
+func (s *Server) validateOwners(ctx context.Context, owners []int64) error {
+	seen := make(map[int64]bool, len(owners))
+	for _, id := range owners {
+		if id <= 0 || seen[id] {
+			return &apiError{Status: http.StatusBadRequest, Message: "Выберите разных владельцев ключа"}
+		}
+		seen[id] = true
+		if _, err := s.Store.GetUser(ctx, id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return &apiError{Status: http.StatusBadRequest, Message: "Пользователь не найден"}
+			}
+			return err
+		}
 	}
-	_, err := s.Store.GetUser(ctx, id)
-	if errors.Is(err, store.ErrNotFound) {
-		return &apiError{Status: http.StatusBadRequest, Message: "Пользователь не найден"}
-	}
-	return err
+	return nil
 }
 
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)

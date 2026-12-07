@@ -271,10 +271,10 @@ func (s *Server) normalizeHints(ctx context.Context, keys []store.Key) {
 
 func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		OwnerID     *int64 `json:"owner_id"`
-		Name        string `json:"name"`
-		Key         string `json:"key"`
-		TariffLabel string `json:"tariff_label"`
+		OwnerIDs    *[]int64 `json:"owner_ids"`
+		Name        string   `json:"name"`
+		Key         string   `json:"key"`
+		TariffLabel string   `json:"tariff_label"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Не удалось разобрать запрос"})
@@ -290,13 +290,17 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	owner := ownerFilter(r)
-	if req.OwnerID != nil {
+	var owners []int64
+	if owner > 0 {
+		owners = []int64{owner}
+	}
+	if req.OwnerIDs != nil {
 		if owner != 0 {
-			s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Менять владельца может только администратор"})
+			s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Менять владельцев может только администратор"})
 			return
 		}
-		owner = *req.OwnerID
-		if err := s.validateOwner(r.Context(), owner); err != nil {
+		owners = *req.OwnerIDs
+		if err := s.validateOwners(r.Context(), owners); err != nil {
 			s.fail(w, err)
 			return
 		}
@@ -316,7 +320,7 @@ func (s *Server) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hint := secrets.KeyHint(req.Key)
-	id, err := s.Store.CreateOwnedKey(r.Context(), req.Name, hint, req.TariffLabel, enc, owner)
+	id, err := s.Store.CreateOwnedKey(r.Context(), req.Name, hint, req.TariffLabel, enc, owners)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -347,7 +351,7 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		OwnerID         *int64                 `json:"owner_id"`
+		OwnerIDs        *[]int64               `json:"owner_ids"`
 		Name            *string                `json:"name"`
 		TariffLabel     *string                `json:"tariff_label"`
 		Disabled        *bool                  `json:"disabled"`
@@ -358,12 +362,12 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Не удалось разобрать запрос"})
 		return
 	}
-	if ownerFilter(r) > 0 && (req.OwnerID != nil || req.ServerToolRules != nil) {
-		s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Владелец и правила серверных инструментов меняются администратором"})
+	if ownerFilter(r) > 0 && (req.OwnerIDs != nil || req.ServerToolRules != nil) {
+		s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Владельцы и правила серверных инструментов меняются администратором"})
 		return
 	}
-	if req.OwnerID != nil {
-		if err := s.validateOwner(r.Context(), *req.OwnerID); err != nil {
+	if req.OwnerIDs != nil {
+		if err := s.validateOwners(r.Context(), *req.OwnerIDs); err != nil {
 			s.fail(w, err)
 			return
 		}
@@ -409,7 +413,7 @@ func (s *Server) updateKey(w http.ResponseWriter, r *http.Request) {
 		disabled = *req.Disabled
 	}
 	if err := s.Store.UpdateKey(r.Context(), id, store.KeyUpdate{
-		Name: name, TariffLabel: tariff, Disabled: disabled, OwnerID: req.OwnerID,
+		Name: name, TariffLabel: tariff, Disabled: disabled, OwnerIDs: req.OwnerIDs,
 		ServerToolRules: req.ServerToolRules, Secret: encrypted, Hint: hint,
 	}); err != nil {
 		s.fail(w, err)

@@ -75,9 +75,9 @@ func TestDashboardUserAccess(t *testing.T) {
 	req(operator, "GET", "/api/users", "", 200)
 	req(alice, "POST", keyURL(aliceKey)+"/reveal", "", 200)
 	req(alice, "PATCH", keyURL(aliceKey), "{\"name\":\"alice renamed\"}", 200)
-	req(alice, "PATCH", keyURL(aliceKey), fmt.Sprintf("{\"owner_id\":%d}", bobID), 403)
+	req(alice, "PATCH", keyURL(aliceKey), fmt.Sprintf("{\"owner_ids\":[%d]}", bobID), 403)
 	req(alice, "PATCH", keyURL(aliceKey), "{\"server_tool_rules\":{\"tool\":true}}", 403)
-	req(alice, "POST", "/api/keys", fmt.Sprintf("{\"name\":\"spoof\",\"key\":\"spoof\",\"owner_id\":%d}", bobID), 403)
+	req(alice, "POST", "/api/keys", fmt.Sprintf("{\"name\":\"spoof\",\"key\":\"spoof\",\"owner_ids\":[%d]}", bobID), 403)
 	for _, path := range []string{keyURL(bobKey), keyURL(bobKey) + "/reveal", keyURL(bobKey) + "/refresh"} {
 		method := "POST"
 		if path == keyURL(bobKey) {
@@ -130,11 +130,27 @@ func TestDashboardUserAccess(t *testing.T) {
 	req(alice, "POST", "/api/logs/purge", "{\"days\":0}", 403)
 	req(alice, "POST", "/api/password", "{\"password\":\"attempted-root-reset\"}", 403)
 
-	req(operator, "PATCH", keyURL(legacyKey), fmt.Sprintf("{\"owner_id\":%d}", aliceID), 200)
+	req(operator, "PATCH", keyURL(legacyKey), fmt.Sprintf("{\"owner_ids\":[%d]}", aliceID), 200)
 	req(alice, "POST", keyURL(legacyKey)+"/reveal", "", 200)
-	req(operator, "PATCH", keyURL(aliceKey), fmt.Sprintf("{\"owner_id\":%d}", bobID), 200)
+	shared := req(operator, "PATCH", keyURL(aliceKey), fmt.Sprintf("{\"owner_ids\":[%d,%d]}", aliceID, bobID), 200).Body.String()
+	if !strings.Contains(shared, fmt.Sprintf("\"owner_ids\":[%d,%d]", aliceID, bobID)) {
+		t.Fatalf("shared ownership missing: %s", shared)
+	}
+	req(alice, "PATCH", keyURL(aliceKey), "{\"owner_ids\":[]}", 403)
+	req(operator, "PATCH", keyURL(aliceKey), fmt.Sprintf("{\"owner_ids\":[%d,%d]}", aliceID, aliceID), 400)
+	req(operator, "PATCH", keyURL(aliceKey), fmt.Sprintf("{\"owner_ids\":[%d,99999]}", aliceID), 400)
+	req(alice, "POST", tokenURL(aliceToken)+"/reveal", "", 200)
+	req(bob, "POST", tokenURL(aliceToken)+"/reveal", "", 200)
+	req(bob, "GET", keyURL(aliceKey)+"/usage", "", 200)
+	if logs := req(bob, "GET", fmt.Sprintf("/api/logs?key_id=%d", aliceKey), "", 200).Body.String(); !strings.Contains(logs, "alice-activity") {
+		t.Fatalf("co-owner cannot see shared activity: %s", logs)
+	}
+	req(operator, "PATCH", keyURL(aliceKey), fmt.Sprintf("{\"owner_ids\":[%d]}", bobID), 200)
 	req(alice, "POST", tokenURL(aliceToken)+"/reveal", "", 404)
 	req(bob, "POST", tokenURL(aliceToken)+"/reveal", "", 200)
+	req(operator, "PATCH", keyURL(legacyKey), "{\"owner_ids\":[]}", 200)
+	req(alice, "GET", keyURL(legacyKey)+"/usage", "", 404)
+	req(operator, "GET", keyURL(legacyKey)+"/usage", "", 200)
 	req(operator, "PATCH", userURL(bobID), "{\"disabled\":true}", 200)
 	req(bob, "GET", "/api/keys", "", 401)
 	req(nil, "POST", "/api/login", "{\"username\":\"bob\",\"password\":\"fixture-password\"}", 401)
