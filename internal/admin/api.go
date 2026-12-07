@@ -113,6 +113,13 @@ func (s *Server) middleware(next *http.ServeMux, userRoutes map[string]bool) htt
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			_, pattern := next.Handler(r)
 			switch pattern {
+			case "GET /api/state", "POST /api/login":
+				// Account rechecks the current revision when a cookie is used.
+				// Public login does not need to hold the access lock while reading the request.
+				next.ServeHTTP(w, r)
+				return
+			}
+			switch pattern {
 			case "POST /api/password", "PATCH /api/users/{id}", "PATCH /api/keys/{id}", "PATCH /api/tokens/{id}", "POST /api/transfer/import":
 				s.Auth.accessMu.Lock()
 				defer s.Auth.accessMu.Unlock()
@@ -121,7 +128,7 @@ func (s *Server) middleware(next *http.ServeMux, userRoutes map[string]bool) htt
 				defer s.Auth.accessMu.RUnlock()
 			}
 			switch pattern {
-			case "GET /api/state", "POST /api/login", "POST /api/password":
+			case "POST /api/password":
 				next.ServeHTTP(w, r)
 				return
 			}
