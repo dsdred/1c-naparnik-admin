@@ -182,6 +182,7 @@ CREATE TABLE IF NOT EXISTS dashboard_users (
     role TEXT NOT NULL CHECK(role IN ('admin', 'user')),
     password_hash TEXT NOT NULL,
     disabled INTEGER NOT NULL DEFAULT 0,
+    can_view_request_text INTEGER NOT NULL DEFAULT 0,
     revision INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS naparnik_keys (
@@ -314,6 +315,7 @@ CREATE TABLE IF NOT EXISTS settings (
 	// У старых записей он пустой — тогда содержимое не сохранялось.
 	_, _ = s.db.Exec(`ALTER TABLE request_log ADD COLUMN prompt TEXT NOT NULL DEFAULT ''`)
 	for _, migration := range []struct{ check, alter string }{
+		{`SELECT count(*) FROM pragma_table_info('dashboard_users') WHERE name='can_view_request_text'`, `ALTER TABLE dashboard_users ADD COLUMN can_view_request_text INTEGER NOT NULL DEFAULT 0`},
 		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='pending_json'`, `ALTER TABLE sessions ADD COLUMN pending_json TEXT NOT NULL DEFAULT ''`},
 		{`SELECT count(*) FROM pragma_table_info('sessions') WHERE name='context_json'`, `ALTER TABLE sessions ADD COLUMN context_json TEXT NOT NULL DEFAULT 'null'`},
 		{`SELECT count(*) FROM pragma_table_info('request_log') WHERE name='trace_json'`, `ALTER TABLE request_log ADD COLUMN trace_json TEXT NOT NULL DEFAULT ''`},
@@ -1015,18 +1017,19 @@ func (s *Store) PurgeLog(ctx context.Context, before time.Time) (int64, error) {
 
 // LogFilter — фильтр журнала.
 type LogFilter struct {
-	OwnerID     int64
-	KeyID       int64
-	TokenID     int64
-	Protocol    string
-	Status      int
-	StatusGroup string
-	ErrorCause  string
-	TraceGroup  string
-	Since       time.Time
-	Until       time.Time
-	Limit       int
-	Offset      int
+	OwnerID               int64
+	AllowOwnedRequestText bool
+	KeyID                 int64
+	TokenID               int64
+	Protocol              string
+	Status                int
+	StatusGroup           string
+	ErrorCause            string
+	TraceGroup            string
+	Since                 time.Time
+	Until                 time.Time
+	Limit                 int
+	Offset                int
 	// All отключает постраничный лимит — нужно для выгрузки журнала в файл.
 	All bool
 }
@@ -1086,12 +1089,15 @@ func (s *Store) QueryLog(ctx context.Context, f LogFilter) ([]LogEntry, int, err
 	if f.Limit <= 0 {
 		f.Limit = 50
 	}
-	privateFields := "prompt, trace_json"
+	prompt, trace := "prompt", "trace_json"
 	if f.OwnerID > 0 {
-		privateFields = "'', ''"
+		trace = "''"
+		if !f.AllowOwnedRequestText {
+			prompt = "''"
+		}
 	}
 	q := `SELECT id, ts, token_id, key_id, protocol, model, status, error_type,
-	         prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, ` + privateFields + `
+	         prompt_tokens, completion_tokens, cached_tokens, latency_ms, stream, ` + prompt + `, ` + trace + `
 	      FROM request_log ` + where + ` ORDER BY ts DESC, id DESC`
 	params := args
 	if !f.All {

@@ -27,6 +27,7 @@ const state = {
   logTotal: 0,
   logFilter: { tokenId: '', protocol: '', statusGroup: '', from: '', to: '' },
   logSelected: null,
+  logCanViewRequestText: false,
   serverToolStatsDays: '7',
   serverToolStatsUntil: '',
 };
@@ -834,6 +835,10 @@ async function renderUsers(main, revision) {
         <label>Логин<input name="username" autocomplete="off" required maxlength="64"></label>
         <label>Пароль<input name="password" type="password" autocomplete="new-password" required minlength="6"></label>
         <label>Роль<select name="role">${userRoleOptions('user')}</select></label>
+        <label class="inline-label dialog-checkbox">
+          <input type="checkbox" name="can_view_request_text">
+          <span>Видеть текст запроса</span>
+        </label>
         <button type="submit" class="btn primary">Создать</button>
       </form>
     </section>
@@ -857,6 +862,7 @@ async function createDashboardUser(form) {
   submit.disabled = true;
   try {
     const body = Object.fromEntries(new FormData(form));
+    body.can_view_request_text = form.elements.can_view_request_text.checked;
     await api('/api/users', { method: 'POST', body });
     toast('Пользователь создан');
     await go('users');
@@ -881,6 +887,10 @@ function openDashboardUser(id) {
         <input type="checkbox" id="user-disabled" ${u.disabled ? 'checked' : ''}>
         <span>Отключить вход</span>
       </label>
+      <label class="inline-label dialog-checkbox">
+        <input type="checkbox" id="user-view-request-text" ${u.can_view_request_text ? 'checked' : ''}>
+        <span>Видеть текст запроса</span>
+      </label>
     </div>
     <p class="field-error" data-dialog-error role="alert" hidden></p>`,
     `<button type="button" class="btn primary" data-dialog-save onclick="saveDashboardUser(${id})">Сохранить</button>`,
@@ -893,7 +903,11 @@ async function saveDashboardUser(id) {
   if (!wrap) return;
   const submit = wrap.querySelector('[data-dialog-save]');
   submit.disabled = true;
-  const body = { role: wrap.querySelector('#user-role').value, disabled: wrap.querySelector('#user-disabled').checked };
+  const body = {
+    role: wrap.querySelector('#user-role').value,
+    disabled: wrap.querySelector('#user-disabled').checked,
+    can_view_request_text: wrap.querySelector('#user-view-request-text').checked,
+  };
   const password = wrap.querySelector('#user-password').value;
   if (password) body.password = password;
   try {
@@ -2018,6 +2032,7 @@ async function renderLogs(main, revision) {
   ]);
   if (state.view !== 'logs' || revision !== state.viewRevision) return;
   const entries = res.entries || [];
+  state.logCanViewRequestText = res.can_view_request_text === true;
   state.logTotal = res.total;
   // После очистки текущая страница могла оказаться за пределами журнала.
   if (res.total > 0 && state.logOffset >= res.total) {
@@ -2197,6 +2212,7 @@ function openLogEntry(id) {
   const tokenLabel = esc(token.name || '#' + e.token_id)
     + (token.prefix ? ` <span class="muted">${esc(token.prefix)}</span>` : '');
   const proto = esc(LOG_PROTOCOLS[e.protocol] || e.protocol || '—') + (e.stream ? ' · SSE' : '');
+  const canViewRequestText = state.role === 'admin' || state.logCanViewRequestText;
   const truncated = (e.prompt || '').length >= 2000;
 
   const wrap = document.createElement('div');
@@ -2206,7 +2222,7 @@ function openLogEntry(id) {
       <div class="row"><span class="badge ${e.status >= 400 ? 'crit' : 'ok'}">HTTP ${e.status}</span></div>
       ${e.status >= 400 ? `<p class="console-error"><strong>${esc(logErrorLabel(e))}</strong>
         ${e.error_type ? `<code>${esc(e.error_type)}</code>` : ''}</p>` : ''}
-      ${logTraceHTML(e.trace)}
+      ${state.role === 'admin' ? logTraceHTML(e.trace) : ''}
       ${e.trace?.branch_context ? `<section class="log-trace" aria-label="Контекст ветки">
         <h3>Контекст ветки</h3>${branchContextHTML(e.trace.branch_context)}
         <p class="muted small">Замер 1С · ${fmtDateTime(e.trace.branch_context.measured_at)}</p>
@@ -2231,11 +2247,13 @@ function openLogEntry(id) {
         <span class="spacer"></span>
         ${e.prompt ? iconBtn('copy', 'Копировать текст запроса', `copyLogPrompt(${e.id})`) : ''}
       </div>
-      ${e.prompt
-        ? `<pre class="log-full">${esc(e.prompt)}</pre>`
-        : '<p class="muted small">Текст запроса не сохранён.</p>'}
-      <p class="muted small" style="margin:8px 0 0">Последняя реплика пользователя${truncated
-        ? ', обрезана до 2000 символов' : ''}. Ответ модели в журнале не хранится.</p>`,
+      ${canViewRequestText
+        ? `${e.prompt
+          ? `<pre class="log-full">${esc(e.prompt)}</pre>`
+          : '<p class="muted small">Текст запроса не сохранён.</p>'}
+          <p class="muted small" style="margin:8px 0 0">Последняя реплика пользователя${truncated
+            ? ', обрезана до 2000 символов' : ''}. Ответ модели в журнале не хранится.</p>`
+        : '<p class="muted small">Просмотр текста запроса выключен для этой учётной записи.</p>'}`,
     '',
     { subtitle: fmtDateTime(e.ts) });
   mountDialog(wrap, closeLogEntry);

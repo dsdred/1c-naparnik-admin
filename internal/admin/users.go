@@ -109,9 +109,10 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Role     string `json:"role"`
+		Username           string `json:"username"`
+		Password           string `json:"password"`
+		Role               string `json:"role"`
+		CanViewRequestText bool   `json:"can_view_request_text"`
 	}
 	if err := httpx.ReadJSON(w, r, &req, 4096); err != nil {
 		s.fail(w, &apiError{Status: http.StatusBadRequest, Message: "Не удалось разобрать запрос"})
@@ -131,7 +132,9 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	user, err := s.Store.CreateUser(r.Context(), store.User{Username: req.Username, Role: req.Role, Hash: hash})
+	user, err := s.Store.CreateUser(r.Context(), store.User{
+		Username: req.Username, Role: req.Role, Hash: hash, CanViewRequestText: req.CanViewRequestText,
+	})
 	if errors.Is(err, store.ErrUsernameTaken) {
 		err = &apiError{Status: http.StatusConflict, Message: err.Error()}
 	}
@@ -154,9 +157,10 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Password *string `json:"password"`
-		Role     *string `json:"role"`
-		Disabled *bool   `json:"disabled"`
+		Password           *string `json:"password"`
+		Role               *string `json:"role"`
+		Disabled           *bool   `json:"disabled"`
+		CanViewRequestText *bool   `json:"can_view_request_text"`
 	}
 	if err := httpx.ReadJSON(w, r, &req, 4096); err != nil {
 		s.fail(w, &apiError{Status: http.StatusBadRequest, Message: "Не удалось разобрать запрос"})
@@ -171,6 +175,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Disabled != nil {
 		user.Disabled = *req.Disabled
+	}
+	if req.CanViewRequestText != nil {
+		user.CanViewRequestText = *req.CanViewRequestText
 	}
 	if req.Password != nil {
 		user.Hash, err = hashUserPassword(*req.Password)

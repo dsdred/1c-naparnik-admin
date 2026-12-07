@@ -12,19 +12,20 @@ const (
 )
 
 type User struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
-	Role     string `json:"role"`
-	Disabled bool   `json:"disabled"`
-	Hash     string `json:"-"`
-	Revision int64  `json:"-"`
+	ID                 int64  `json:"id"`
+	Username           string `json:"username"`
+	Role               string `json:"role"`
+	Disabled           bool   `json:"disabled"`
+	CanViewRequestText bool   `json:"can_view_request_text"`
+	Hash               string `json:"-"`
+	Revision           int64  `json:"-"`
 }
 
-const userColumns = "id, username, role, disabled, password_hash, revision"
+const userColumns = "id, username, role, disabled, can_view_request_text, password_hash, revision"
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.Hash, &u.Revision)
+	err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.CanViewRequestText, &u.Hash, &u.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -57,8 +58,9 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
-	err := s.db.QueryRowContext(ctx, `INSERT INTO dashboard_users(username,role,password_hash)
-		VALUES(?,?,?) ON CONFLICT(username) DO NOTHING RETURNING id`, u.Username, u.Role, u.Hash).Scan(&u.ID)
+	err := s.db.QueryRowContext(ctx, `INSERT INTO dashboard_users(username,role,password_hash,can_view_request_text)
+		VALUES(?,?,?,?) ON CONFLICT(username) DO NOTHING RETURNING id`,
+		u.Username, u.Role, u.Hash, u.CanViewRequestText).Scan(&u.ID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrUsernameTaken
 	}
@@ -68,8 +70,10 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 var ErrUsernameTaken = errors.New("логин уже используется")
 
 func (s *Store) UpdateUser(ctx context.Context, u User) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE dashboard_users SET role=?, disabled=?, password_hash=?, revision=revision+1
-		WHERE id=?`, u.Role, u.Disabled, u.Hash, u.ID)
+	result, err := s.db.ExecContext(ctx, `UPDATE dashboard_users SET
+		revision=revision+CASE WHEN role<>? OR disabled<>? OR password_hash<>? THEN 1 ELSE 0 END,
+		role=?, disabled=?, password_hash=?, can_view_request_text=?
+		WHERE id=?`, u.Role, u.Disabled, u.Hash, u.Role, u.Disabled, u.Hash, u.CanViewRequestText, u.ID)
 	if err != nil {
 		return err
 	}

@@ -101,7 +101,8 @@ func TestDashboardUserAccess(t *testing.T) {
 	req(alice, "POST", tokenURL(aliceToken)+"/reveal", "", 200)
 
 	for _, entry := range []store.LogEntry{
-		{TS: time.Now(), KeyID: aliceKey, TokenID: aliceToken, Status: 200, Model: "alice-activity", Prompt: "alice-private-prompt", PromptTokens: 25},
+		{TS: time.Now(), KeyID: aliceKey, TokenID: aliceToken, Status: 200, Model: "alice-activity", Prompt: "alice-private-prompt", PromptTokens: 25,
+			Trace: &store.RequestTrace{Dialog: "private-fixture-trace"}},
 		{TS: time.Now(), KeyID: bobKey, TokenID: bobToken, Status: 200, Model: "bob-activity", Prompt: "bob-private-prompt", PromptTokens: 50},
 	} {
 		if err := a.Store.LogRequest(t.Context(), entry); err != nil {
@@ -124,6 +125,24 @@ func TestDashboardUserAccess(t *testing.T) {
 	if logs := req(operator, "GET", "/api/logs", "", 200).Body.String(); !strings.Contains(logs, "bob-private-prompt") {
 		t.Fatalf("administrator lost global access: %s", logs)
 	}
+	req(alice, "PATCH", userURL(aliceID), `{"can_view_request_text":true}`, 403)
+	req(operator, "PATCH", userURL(aliceID), `{"can_view_request_text":true}`, 200)
+	for _, path := range []string{"/api/logs", "/api/logs/export"} {
+		logs := req(alice, "GET", path, "", 200).Body.String()
+		if !strings.Contains(logs, "alice-private-prompt") || strings.Contains(logs, "bob-private-prompt") || strings.Contains(logs, "private-fixture-trace") {
+			t.Fatalf("incorrect granted text access: %s", logs)
+		}
+	}
+	allowed := req(alice, "GET", "/api/logs", "", 200).Body.String()
+	if !strings.Contains(allowed, `"can_view_request_text":true`) {
+		t.Fatalf("journal state does not report granted access: %s", allowed)
+	}
+	req(operator, "PATCH", userURL(aliceID), `{"can_view_request_text":false}`, 200)
+	revoked := req(alice, "GET", "/api/logs", "", 200).Body.String()
+	if strings.Contains(revoked, "alice-private-prompt") || !strings.Contains(revoked, `"can_view_request_text":false`) {
+		t.Fatalf("text access was not revoked in the current session: %s", revoked)
+	}
+	req(operator, "PATCH", userURL(aliceID), `{"can_view_request_text":true}`, 200)
 	for _, path := range []string{"/api/users", "/api/settings", "/api/sessions", "/api/overview", "/api/server-tools/stats"} {
 		req(alice, "GET", path, "", 403)
 	}
@@ -142,12 +161,15 @@ func TestDashboardUserAccess(t *testing.T) {
 	req(alice, "POST", tokenURL(aliceToken)+"/reveal", "", 200)
 	req(bob, "POST", tokenURL(aliceToken)+"/reveal", "", 200)
 	req(bob, "GET", keyURL(aliceKey)+"/usage", "", 200)
-	if logs := req(bob, "GET", fmt.Sprintf("/api/logs?key_id=%d", aliceKey), "", 200).Body.String(); !strings.Contains(logs, "alice-activity") {
+	if logs := req(bob, "GET", fmt.Sprintf("/api/logs?key_id=%d", aliceKey), "", 200).Body.String(); !strings.Contains(logs, "alice-activity") || strings.Contains(logs, "alice-private-prompt") {
 		t.Fatalf("co-owner cannot see shared activity: %s", logs)
 	}
 	req(operator, "PATCH", keyURL(aliceKey), fmt.Sprintf("{\"owner_ids\":[%d]}", bobID), 200)
 	req(alice, "POST", tokenURL(aliceToken)+"/reveal", "", 404)
 	req(bob, "POST", tokenURL(aliceToken)+"/reveal", "", 200)
+	if logs := req(alice, "GET", "/api/logs/export", "", 200).Body.String(); strings.Contains(logs, "alice-private-prompt") {
+		t.Fatalf("text permission bypassed removed ownership: %s", logs)
+	}
 	req(operator, "PATCH", keyURL(legacyKey), "{\"owner_ids\":[]}", 200)
 	req(alice, "GET", keyURL(legacyKey)+"/usage", "", 404)
 	req(operator, "GET", keyURL(legacyKey)+"/usage", "", 200)

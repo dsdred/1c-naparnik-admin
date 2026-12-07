@@ -93,6 +93,7 @@ func TestKeyOwnershipMigrationKeepsExistingTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := old.db.ExecContext(ctx, `DROP TABLE naparnik_key_owners;
+		ALTER TABLE dashboard_users DROP COLUMN can_view_request_text;
 		ALTER TABLE naparnik_keys ADD COLUMN owner_id INTEGER REFERENCES dashboard_users(id);
 		CREATE INDEX idx_naparnik_keys_owner ON naparnik_keys(owner_id);`); err != nil {
 		t.Fatal(err)
@@ -111,6 +112,10 @@ func TestKeyOwnershipMigrationKeepsExistingTokens(t *testing.T) {
 	key, err := upgraded.GetKey(ctx, keyID)
 	if err != nil || len(key.OwnerIDs) != 1 || key.OwnerIDs[0] != owner.ID || key.Name != "старый ключ" {
 		t.Fatalf("unexpected key after migration: %+v, %v", key, err)
+	}
+	migratedOwner, err := upgraded.GetUser(ctx, owner.ID)
+	if err != nil || migratedOwner.CanViewRequestText {
+		t.Fatalf("request text permission must default to off: %+v, %v", migratedOwner, err)
 	}
 	token, err := upgraded.ResolveToken(ctx, "old-hash")
 	if err != nil || token.ID != tokenID || token.KeyID != keyID || !token.Enabled {

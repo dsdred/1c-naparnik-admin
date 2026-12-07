@@ -790,6 +790,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.OwnerID = ownerFilter(r)
+	f.AllowOwnedRequestText = accountOf(r).CanViewRequestText
 	f.Limit = atoiDefault(q.Get("limit"), 50)
 	f.Offset = atoiDefault(q.Get("offset"), 0)
 	entries, total, err := s.Store.QueryLog(r.Context(), f)
@@ -800,7 +801,10 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	if entries == nil {
 		entries = []store.LogEntry{}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"entries": entries, "total": total})
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"entries": entries, "total": total, "can_view_request_text": f.OwnerID == 0 || f.AllowOwnedRequestText,
+	})
 }
 
 // parseLogFilter разбирает общие условия отбора журнала: протокол, ключ, токен,
@@ -948,6 +952,7 @@ func (s *Server) exportLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.OwnerID = ownerFilter(r)
+	f.AllowOwnedRequestText = accountOf(r).CanViewRequestText
 	f.All = true
 	entries, _, err := s.Store.QueryLog(r.Context(), f)
 	if err != nil {
@@ -965,6 +970,7 @@ func (s *Server) exportLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Disposition",
 		fmt.Sprintf(`attachment; filename="naparnik-journal-%s.csv"`, time.Now().Format("20060102-1504")))
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF}) // BOM: Excel иначе не распознаёт UTF-8
