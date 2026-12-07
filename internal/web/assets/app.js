@@ -3,8 +3,11 @@
 const state = {
   initialized: false,
   authenticated: false,
+  role: '',
+  username: '',
   keys: [],
   tokens: [],
+  users: [],
   overview: null,
   settings: null,
   listeners: [],
@@ -24,6 +27,7 @@ const state = {
   logTotal: 0,
   logFilter: { tokenId: '', protocol: '', statusGroup: '', from: '', to: '' },
   logSelected: null,
+  logCanViewRequestText: false,
   serverToolStatsDays: '7',
   serverToolStatsUntil: '',
 };
@@ -417,6 +421,8 @@ async function boot() {
     const s = await api('/api/state');
     state.initialized = s.initialized;
     state.authenticated = s.authenticated;
+    state.role = s.role;
+    state.username = s.username;
   } catch (_) {
     state.initialized = true;
     state.authenticated = false;
@@ -477,19 +483,21 @@ function renderLogin() {
         <div class="login-sub">Админка шлюза</div>
       </div>
       <h1>Вход в админку</h1>
-      <div class="grid">
-        <input id="pw" type="password" placeholder="Пароль" onkeydown="if(event.key==='Enter')login()">
-        <button type="button" class="btn login-submit" onclick="login()">Вход</button>
+      <form class="grid" onsubmit="event.preventDefault(); login()">
+        <label>Логин<input id="login-name" placeholder="admin" autocomplete="username"></label>
+        <label>Пароль<input id="pw" type="password" autocomplete="current-password" required></label>
+        <button type="submit" class="btn login-submit">Войти</button>
         <div class="error" id="err"></div>
-      </div>
+      </form>
     </div>`;
   document.getElementById('pw').focus();
 }
 
 async function login() {
   const pw = document.getElementById('pw').value;
+  const username = document.getElementById('login-name').value.trim();
   try {
-    await api('/api/login', { method: 'POST', body: { password: pw } });
+    await api('/api/login', { method: 'POST', body: { username, password: pw } });
     await boot();
   } catch (e) {
     document.getElementById('err').textContent = e.message;
@@ -506,6 +514,7 @@ async function logout() {
 const ICONS = {
   overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',  keys: '<circle cx="8" cy="8" r="4"/><path d="M11 11l9 9M17 17l2-2M20 20l2-2"/>',
   tokens: '<path d="M4 8a2 2 0 0 1 2-2h7l6 6-7 7-8-8z"/><circle cx="8.5" cy="9.5" r="1.2"/>',
+  users: '<circle cx="12" cy="7" r="3"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
   sessions: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   logs: '<path d="M6 3h9l4 4v14H6z"/><path d="M9 12h6M9 16h6"/>',
   'tool-stats': '<path d="M4 19h16M7 15v-4M12 15V5M17 15V8"/>',
@@ -525,10 +534,12 @@ const LOGO = `<span class="brand-logo" aria-hidden="true">
 </span>`;
 
 const VIEWS = [
-  { group: 'Доступ', items: [['keys', 'Ключи'], ['tokens', 'Токены']] },
+  { group: 'Доступ', items: [['keys', 'Ключи'], ['tokens', 'Токены'], ['users', 'Пользователи']] },
   { group: 'Мониторинг', items: [['overview', 'Обзор'], ['logs', 'Журнал'], ['tool-stats', 'Инструменты'], ['sessions', 'Сессии'], ['alerts', 'Уведомления']] },
   { group: 'Система', items: [['listeners', 'Слушатели'], ['settings', 'Настройки'], ['connect', 'Подключение']] },
 ];
+
+const USER_VIEWS = new Set(['keys', 'tokens', 'key', 'logs']);
 
 function navButton(id, title) {
   return `<button data-view="${id}" onclick="go('${id}')">
@@ -550,7 +561,10 @@ async function renderShell() {
       <aside class="sidebar" id="sidebar">
         <div class="brand">${LOGO}</div>
         <div class="nav">
-          ${VIEWS.map((v) => `<div class="nav-group">${v.group}</div>${v.items.map(([id, t]) => navButton(id, t)).join('')}`).join('')}
+          ${VIEWS.map((v) => {
+            const items = v.items.filter(([id]) => state.role === 'admin' || USER_VIEWS.has(id));
+            return items.length ? `<div class="nav-group">${v.group}</div>${items.map(([id, t]) => navButton(id, t)).join('')}` : '';
+          }).join('')}
         </div>
       </aside>
       <div class="nav-backdrop" id="navBackdrop" onclick="closeNav()"></div>
@@ -560,6 +574,7 @@ async function renderShell() {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
           </button>
           <div class="topbar-logo">${LOGO}</div>
+          <span class="muted small">${esc(state.username)}</span>
           <button class="theme-toggle" data-theme-toggle onclick="toggleTheme()"></button>
           ${iconBtn('logOut', 'Выйти', 'logout()')}
         </header>
@@ -571,6 +586,7 @@ async function renderShell() {
 }
 
 async function go(view) {
+  if (state.role !== 'admin' && !USER_VIEWS.has(view)) view = 'keys';
   state.view = view;
   const revision = ++state.viewRevision;
   closeNav();
@@ -583,6 +599,7 @@ async function go(view) {
     if (view === 'overview') await renderOverview(main, revision);
     else if (view === 'keys') await renderKeys(main, revision);
     else if (view === 'tokens') await renderTokens(main, revision);
+    else if (view === 'users') await renderUsers(main, revision);
     else if (view === 'sessions') await renderSessions(main, revision);
     else if (view === 'logs') await renderLogs(main, revision);
     else if (view === 'tool-stats') await renderServerToolStats(main, revision);
@@ -720,10 +737,13 @@ function openConsoleForm(id) {
 }
 
 async function renderKeys(main, revision) {
-  const [keys, tokens] = await Promise.all([api('/api/keys'), api('/api/tokens')]);
+  const [keys, tokens, users] = await Promise.all([
+    api('/api/keys'), api('/api/tokens'), state.role === 'admin' ? api('/api/users') : [],
+  ]);
   if (revision !== state.viewRevision) return;
   state.keys = keys;
   state.tokens = tokens;
+  state.users = users;
 
   main.innerHTML = `
     <header class="row page-heading">
@@ -737,6 +757,7 @@ async function renderKeys(main, revision) {
         <label>Название<input id="kname" placeholder="Например, «Отдел разработки»"></label>
         <label>Ключ<input id="kkey" type="password" autocomplete="off" placeholder="Ключ из code.1c.ai"></label>
         <label>Тариф${ddHTML('ktariff', tariffOpts(''), '')}</label>
+        ${keyOwnersField('kowners', [])}
         <button type="button" class="btn primary" onclick="addKey()">Сохранить ключ</button>
       </div>
     </section>
@@ -751,7 +772,8 @@ async function renderKeys(main, revision) {
             const tip = dot[1] + (k.status_text ? ': ' + k.status_text : '');
             return `
             <tr>
-              <td><button type="button" class="console-link" onclick="openKey(${k.id})">${esc(k.name)}</button></td>
+              <td><button type="button" class="console-link" onclick="openKey(${k.id})">${esc(k.name)}</button>
+                ${state.role === 'admin' ? `<span class="small muted entity-key-hint">${esc(keyOwnerNames(k.owner_ids))}</span>` : ''}</td>
               <td><span class="badge ${dot[0]}" title="${esc(tip)}">${esc(dot[1])}</span></td>
               <td class="small muted" data-label="Тариф">${esc(k.tariff_label || '—')}</td>
               <td data-label="Токенов">${tokens.filter((t) => t.key_id === k.id).length}</td>
@@ -767,6 +789,137 @@ async function renderKeys(main, revision) {
         </tbody>
       </table>
     </div>`;
+}
+
+function keyOwnerNames(ownerIDs) {
+  const names = state.users.filter((u) => ownerIDs.includes(u.id)).map((u) => u.username);
+  return names.length ? names.join(', ') : 'Администраторы';
+}
+
+function keyOwnersField(id, ownerIDs) {
+  if (state.role !== 'admin') return '';
+  return `<fieldset id="${id}" class="key-owners">
+    <legend>Владельцы</legend>
+    <p class="muted small">Без выбранных владельцев ключ доступен администраторам.</p>
+    <div class="key-owner-options">
+      ${state.users.map((u) => `<label class="inline-label dialog-checkbox">
+        <input type="checkbox" value="${u.id}" ${ownerIDs.includes(u.id) ? 'checked' : ''}>
+        <span>${esc(u.username)}${u.disabled ? ' (отключён)' : ''}</span>
+      </label>`).join('') || '<span class="muted small">Сначала создайте пользователя.</span>'}
+    </div>
+  </fieldset>`;
+}
+
+function readKeyOwners(id) {
+  const field = document.getElementById(id);
+  if (!field) return undefined;
+  return [...field.querySelectorAll('input:checked')].map((checkbox) => Number(checkbox.value));
+}
+
+const USER_ROLES = { user: 'Пользователь', admin: 'Администратор' };
+
+function userRoleOptions(role) {
+  return Object.entries(USER_ROLES).map(([id, label]) =>
+    `<option value="${id}" ${id === role ? 'selected' : ''}>${label}</option>`).join('');
+}
+
+async function renderUsers(main, revision) {
+  const users = await api('/api/users');
+  if (revision !== state.viewRevision) return;
+  state.users = users;
+  main.innerHTML = `
+    <header class="row page-heading"><h1>Пользователи</h1></header>
+    <section class="card console-panel">
+      <div class="row card-head"><h2>Новый пользователь</h2></div>
+      <form class="console-form-grid" onsubmit="event.preventDefault(); createDashboardUser(this)">
+        <label>Логин<input name="username" autocomplete="off" required maxlength="64"></label>
+        <label>Пароль<input name="password" type="password" autocomplete="new-password" required minlength="6"></label>
+        <label>Роль<select name="role">${userRoleOptions('user')}</select></label>
+        <label class="inline-label dialog-checkbox">
+          <input type="checkbox" name="can_view_request_text">
+          <span>Видеть текст запроса</span>
+        </label>
+        <button type="submit" class="btn primary">Создать</button>
+      </form>
+    </section>
+    <div class="card console-panel console-table-scroll console-entity-table">
+      <table>
+        <thead><tr><th>Логин</th><th>Роль</th><th>Статус</th><th>Действия</th></tr></thead>
+        <tbody>
+          <tr><td>admin</td><td>Администратор</td><td>Встроенная учётная запись</td><td></td></tr>
+          ${users.map((u) => `<tr>
+            <td>${esc(u.username)}</td><td>${USER_ROLES[u.role]}</td>
+            <td>${u.disabled ? 'Отключён' : 'Активен'}</td>
+            <td>${iconBtn('edit', 'Изменить пользователя', `openDashboardUser(${u.id})`)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+async function createDashboardUser(form) {
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    const body = Object.fromEntries(new FormData(form));
+    body.can_view_request_text = form.elements.can_view_request_text.checked;
+    await api('/api/users', { method: 'POST', body });
+    toast('Пользователь создан');
+    await go('users');
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+function openDashboardUser(id) {
+  const u = state.users.find((user) => user.id === id);
+  if (!u || document.getElementById('user-modal')) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.id = 'user-modal';
+  wrap.innerHTML = consoleDialog('Изменить пользователя', `
+    <div class="dialog-form-grid">
+      <label>Роль<select id="user-role">${userRoleOptions(u.role)}</select></label>
+      <label>Новый пароль<input id="user-password" type="password" autocomplete="new-password" placeholder="Оставьте пустым, чтобы сохранить"></label>
+      <label class="inline-label dialog-checkbox">
+        <input type="checkbox" id="user-disabled" ${u.disabled ? 'checked' : ''}>
+        <span>Отключить вход</span>
+      </label>
+      <label class="inline-label dialog-checkbox">
+        <input type="checkbox" id="user-view-request-text" ${u.can_view_request_text ? 'checked' : ''}>
+        <span>Видеть текст запроса</span>
+      </label>
+    </div>
+    <p class="field-error" data-dialog-error role="alert" hidden></p>`,
+    `<button type="button" class="btn primary" data-dialog-save onclick="saveDashboardUser(${id})">Сохранить</button>`,
+    { subtitle: u.username });
+  mountDialog(wrap, () => removeDialog(wrap), '#user-role');
+}
+
+async function saveDashboardUser(id) {
+  const wrap = document.getElementById('user-modal');
+  if (!wrap) return;
+  const submit = wrap.querySelector('[data-dialog-save]');
+  submit.disabled = true;
+  const body = {
+    role: wrap.querySelector('#user-role').value,
+    disabled: wrap.querySelector('#user-disabled').checked,
+    can_view_request_text: wrap.querySelector('#user-view-request-text').checked,
+  };
+  const password = wrap.querySelector('#user-password').value;
+  if (password) body.password = password;
+  try {
+    await api('/api/users/' + id, { method: 'PATCH', body });
+    removeDialog(wrap);
+    toast('Пользователь сохранён');
+    await boot();
+  } catch (e) {
+    showDialogError(wrap, e.message);
+  } finally {
+    submit.disabled = false;
+  }
 }
 
 const ACTION_ICONS = {
@@ -833,8 +986,9 @@ async function addKey() {
   const key = document.getElementById('kkey').value.trim();
   const tariff = ddValue('ktariff');
   if (!key) return toast('Вставьте ключ Напарника', true);
+  const body = { name, key, tariff_label: tariff, owner_ids: readKeyOwners('kowners') };
   try {
-    await api('/api/keys', { method: 'POST', body: { name, key, tariff_label: tariff } });
+    await api('/api/keys', { method: 'POST', body });
     toast('Ключ добавлен');
     go('keys');
   } catch (e) { toast(e.message, true); }
@@ -883,6 +1037,7 @@ async function openKeyEdit(id) {
       <div class="dialog-form-grid">
         <label>Название<input id="e_name" value="${esc(k.name)}"></label>
         <label>Тариф${ddHTML('e_tariff', tariffOpts(k.tariff_label), k.tariff_label || '')}</label>
+        ${keyOwnersField('e_owners', k.owner_ids)}
       </div>
       <section class="dialog-section">
         <div class="row dialog-section-heading"><h3>Доступ</h3>
@@ -899,16 +1054,16 @@ async function openKeyEdit(id) {
           <button type="button" class="btn ghost" data-key-copy onclick="copyKeyField()" disabled>Копировать</button>
         </div>
       </section>
-      <details class="dialog-section server-tools-section">
+      ${state.role === 'admin' ? `<details class="dialog-section server-tools-section">
         <summary>Серверные инструменты</summary>
         <div data-key-server-tools><p class="muted small">Загрузка…</p></div>
-      </details>
+      </details>` : ''}
       <p class="dialog-meta muted small">Статус: ${esc(keyStatusText(k))} · токенов ${tokenCount} · создан ${fmtTime(k.created_at)}</p>
       <p class="field-error" data-dialog-error role="alert" hidden></p>`,
     `<button type="button" class="btn primary" data-dialog-save onclick="saveKeyEdit(${k.id})">Сохранить</button>`,
     { subtitle: k.name });
   mountDialog(wrap, closeKeyEdit, '#e_name');
-  loadKeyServerTools(wrap, k);
+  if (state.role === 'admin') loadKeyServerTools(wrap, k);
   try {
     const { key } = await api('/api/keys/' + id + '/reveal', { method: 'POST' });
     if (wrap.isConnected && key) {
@@ -942,7 +1097,7 @@ async function saveKeyEdit(id) {
   const tariff = ddValue('e_tariff');
   const field = wrap.querySelector('#e_key');
   const keyVal = field.value.trim();
-  const body = { name, tariff_label: tariff };
+  const body = { name, tariff_label: tariff, owner_ids: readKeyOwners('e_owners') };
   const rules = wrap.querySelector('[data-server-tool-rules]');
   if (rules) body.server_tool_rules = readServerToolRules(rules);
   if (!field.readOnly && keyVal && keyVal !== wrap.dataset.secret) body.key = keyVal;
@@ -1877,6 +2032,7 @@ async function renderLogs(main, revision) {
   ]);
   if (state.view !== 'logs' || revision !== state.viewRevision) return;
   const entries = res.entries || [];
+  state.logCanViewRequestText = res.can_view_request_text === true;
   state.logTotal = res.total;
   // После очистки текущая страница могла оказаться за пределами журнала.
   if (res.total > 0 && state.logOffset >= res.total) {
@@ -2056,6 +2212,7 @@ function openLogEntry(id) {
   const tokenLabel = esc(token.name || '#' + e.token_id)
     + (token.prefix ? ` <span class="muted">${esc(token.prefix)}</span>` : '');
   const proto = esc(LOG_PROTOCOLS[e.protocol] || e.protocol || '—') + (e.stream ? ' · SSE' : '');
+  const canViewRequestText = state.role === 'admin' || state.logCanViewRequestText;
   const truncated = (e.prompt || '').length >= 2000;
 
   const wrap = document.createElement('div');
@@ -2065,7 +2222,7 @@ function openLogEntry(id) {
       <div class="row"><span class="badge ${e.status >= 400 ? 'crit' : 'ok'}">HTTP ${e.status}</span></div>
       ${e.status >= 400 ? `<p class="console-error"><strong>${esc(logErrorLabel(e))}</strong>
         ${e.error_type ? `<code>${esc(e.error_type)}</code>` : ''}</p>` : ''}
-      ${logTraceHTML(e.trace)}
+      ${state.role === 'admin' ? logTraceHTML(e.trace) : ''}
       ${e.trace?.branch_context ? `<section class="log-trace" aria-label="Контекст ветки">
         <h3>Контекст ветки</h3>${branchContextHTML(e.trace.branch_context)}
         <p class="muted small">Замер 1С · ${fmtDateTime(e.trace.branch_context.measured_at)}</p>
@@ -2090,11 +2247,13 @@ function openLogEntry(id) {
         <span class="spacer"></span>
         ${e.prompt ? iconBtn('copy', 'Копировать текст запроса', `copyLogPrompt(${e.id})`) : ''}
       </div>
-      ${e.prompt
-        ? `<pre class="log-full">${esc(e.prompt)}</pre>`
-        : '<p class="muted small">Текст запроса не сохранён.</p>'}
-      <p class="muted small" style="margin:8px 0 0">Последняя реплика пользователя${truncated
-        ? ', обрезана до 2000 символов' : ''}. Ответ модели в журнале не хранится.</p>`,
+      ${canViewRequestText
+        ? `${e.prompt
+          ? `<pre class="log-full">${esc(e.prompt)}</pre>`
+          : '<p class="muted small">Текст запроса не сохранён.</p>'}
+          <p class="muted small" style="margin:8px 0 0">Последняя реплика пользователя${truncated
+            ? ', обрезана до 2000 символов' : ''}. Ответ модели в журнале не хранится.</p>`
+        : '<p class="muted small">Просмотр текста запроса выключен для этой учётной записи.</p>'}`,
     '',
     { subtitle: fmtDateTime(e.ts) });
   mountDialog(wrap, closeLogEntry);

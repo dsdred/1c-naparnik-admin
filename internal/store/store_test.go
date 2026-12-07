@@ -72,6 +72,57 @@ func TestKeyLifecycle(t *testing.T) {
 	}
 }
 
+func TestKeyOwnershipMigrationKeepsExistingTokens(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = old.Close() })
+	keyID, err := old.CreateKey(ctx, "старый ключ", "hint", []byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenID, err := old.CreateToken(ctx, Token{KeyID: keyID, Name: "old token", Enabled: true}, "old-hash", "encrypted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := old.CreateUser(ctx, User{Username: "original-owner", Role: RoleUser, Hash: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `DROP TABLE naparnik_key_owners;
+		ALTER TABLE dashboard_users DROP COLUMN can_view_request_text;
+		ALTER TABLE naparnik_keys ADD COLUMN owner_id INTEGER REFERENCES dashboard_users(id);
+		CREATE INDEX idx_naparnik_keys_owner ON naparnik_keys(owner_id);`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.db.ExecContext(ctx, `UPDATE naparnik_keys SET owner_id=? WHERE id=?`, owner.ID, keyID); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	key, err := upgraded.GetKey(ctx, keyID)
+	if err != nil || len(key.OwnerIDs) != 1 || key.OwnerIDs[0] != owner.ID || key.Name != "старый ключ" {
+		t.Fatalf("unexpected key after migration: %+v, %v", key, err)
+	}
+	migratedOwner, err := upgraded.GetUser(ctx, owner.ID)
+	if err != nil || migratedOwner.CanViewRequestText {
+		t.Fatalf("request text permission must default to off: %+v, %v", migratedOwner, err)
+	}
+	token, err := upgraded.ResolveToken(ctx, "old-hash")
+	if err != nil || token.ID != tokenID || token.KeyID != keyID || !token.Enabled {
+		t.Fatalf("unexpected token after migration: %+v, %v", token, err)
+	}
+}
+
 func TestTokensAndSessions(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
