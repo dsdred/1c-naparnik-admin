@@ -509,6 +509,48 @@ async function logout() {
   location.reload();
 }
 
+function openPasswordDialog() {
+  if (document.getElementById('password-modal')) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.id = 'password-modal';
+  wrap.innerHTML = consoleDialog('Сменить пароль', `
+    <form id="password-form" class="grid" method="post">
+      <input type="hidden" name="username" autocomplete="username" value="${esc(state.username)}">
+      <label>Текущий пароль<input name="current_password" type="password" autocomplete="current-password" required></label>
+      <label>Новый пароль<input name="password" type="password" autocomplete="new-password" minlength="6" required></label>
+      <label>Повторите новый пароль<input name="confirmation" type="password" autocomplete="new-password" required></label>
+      <p class="field-error" data-dialog-error role="alert" hidden></p>
+    </form>`,
+    `<button type="button" class="btn" data-dialog-close>Отмена</button>
+    <button type="submit" form="password-form" class="btn primary">Сохранить</button>`,
+    { subtitle: state.username, compact: true });
+  const form = wrap.querySelector('form');
+  const submit = wrap.querySelector('button[type="submit"]');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const { current_password, password, confirmation } = form.elements;
+    if (password.value !== confirmation.value) {
+      showDialogError(wrap, 'Новые пароли не совпадают');
+      confirmation.focus();
+      return;
+    }
+    showDialogError(wrap, '');
+    submit.disabled = true;
+    try {
+      await api('/api/password', { method: 'PUT', body: { current_password: current_password.value, password: password.value } });
+      removeDialog(wrap);
+      toast('Пароль изменён');
+    } catch (e) {
+      showDialogError(wrap, e.message);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  mountDialog(wrap, () => { if (!submit.disabled) removeDialog(wrap); }, '[name="current_password"]');
+}
+
 /* ---------- каркас ---------- */
 
 const ICONS = {
@@ -575,6 +617,7 @@ async function renderShell() {
           </button>
           <div class="topbar-logo">${LOGO}</div>
           <span class="muted small">${esc(state.username)}</span>
+          ${iconBtn('lock', 'Сменить пароль', 'openPasswordDialog()')}
           <button class="theme-toggle" data-theme-toggle onclick="toggleTheme()"></button>
           ${iconBtn('logOut', 'Выйти', 'logout()')}
         </header>

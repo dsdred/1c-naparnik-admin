@@ -186,7 +186,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.Store.UpdateUser(r.Context(), user); err != nil {
+	if err := s.Store.UpdateUser(r.Context(), &user); err != nil {
 		s.fail(w, err)
 		return
 	}
