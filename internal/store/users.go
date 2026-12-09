@@ -69,16 +69,13 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 
 var ErrUsernameTaken = errors.New("логин уже используется")
 
-func (s *Store) UpdateUser(ctx context.Context, u User) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE dashboard_users SET
+func (s *Store) UpdateUser(ctx context.Context, u *User) error {
+	err := s.db.QueryRowContext(ctx, `UPDATE dashboard_users SET
 		revision=revision+CASE WHEN role<>? OR disabled<>? OR password_hash<>? THEN 1 ELSE 0 END,
 		role=?, disabled=?, password_hash=?, can_view_request_text=?
-		WHERE id=?`, u.Role, u.Disabled, u.Hash, u.Role, u.Disabled, u.Hash, u.CanViewRequestText, u.ID)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
+		WHERE id=? RETURNING revision`,
+		u.Role, u.Disabled, u.Hash, u.Role, u.Disabled, u.Hash, u.CanViewRequestText, u.ID).Scan(&u.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	return err

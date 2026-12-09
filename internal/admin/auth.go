@@ -45,7 +45,7 @@ func (a *Auth) Initialized(ctx context.Context) bool {
 	return !errors.Is(err, store.ErrNotFound)
 }
 
-// SetPassword задаёт (или меняет) пароль администратора.
+// SetPassword задаёт пароль при первом запуске.
 func (a *Auth) SetPassword(ctx context.Context, password string) error {
 	if len(password) < 6 {
 		return errShortPassword
@@ -60,6 +60,29 @@ func (a *Auth) SetPassword(ctx context.Context, password string) error {
 // Login сверяет пароль и возвращает значение cookie.
 func (a *Auth) Login(ctx context.Context, password string) (string, error) {
 	return a.LoginUser(ctx, "", password)
+}
+
+func (a *Auth) changePassword(ctx context.Context, user store.User, current, password string) (string, error) {
+	if current == "" || !secrets.VerifyPassword(current, user.Hash) {
+		return "", &apiError{Status: http.StatusUnauthorized, Message: "Неверный текущий пароль"}
+	}
+	if password == current {
+		return "", &apiError{Status: http.StatusBadRequest, Message: "Новый пароль должен отличаться от текущего"}
+	}
+	hash, err := hashUserPassword(password)
+	if err != nil {
+		return "", err
+	}
+	user.Hash = hash
+	if user.ID == 0 {
+		err = a.store.SetSetting(ctx, settingKey, hash)
+	} else {
+		err = a.store.UpdateUser(ctx, &user)
+	}
+	if err != nil {
+		return "", err
+	}
+	return a.sessionValue(user), nil
 }
 
 func (a *Auth) account(ctx context.Context, id int64) (store.User, error) {
@@ -87,9 +110,13 @@ func (a *Auth) LoginUser(ctx context.Context, username, password string) (string
 	if user.Disabled || !validRole(user.Role) || !secrets.VerifyPassword(password, user.Hash) {
 		return "", errBadPassword
 	}
+	return a.sessionValue(user), nil
+}
+
+func (a *Auth) sessionValue(user store.User) string {
 	exp := time.Now().Add(sessionTTL).Unix()
 	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%d:%d", user.ID, exp)))
-	return payload + "." + a.sign(payload, user), nil
+	return payload + "." + a.sign(payload, user)
 }
 
 func (a *Auth) sign(payload string, user store.User) string {

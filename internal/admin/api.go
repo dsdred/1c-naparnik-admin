@@ -53,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	userRoute("POST /api/logout", s.logout)
 	mux.HandleFunc("POST /api/password", s.setPassword)
+	userRoute("PUT /api/password", s.changeOwnPassword)
 	mux.HandleFunc("GET /api/users", s.listUsers)
 	mux.HandleFunc("POST /api/users", s.createUser)
 	mux.HandleFunc("PATCH /api/users/{id}", s.updateUser)
@@ -120,7 +121,7 @@ func (s *Server) middleware(next *http.ServeMux, userRoutes map[string]bool) htt
 				return
 			}
 			switch pattern {
-			case "POST /api/password", "PATCH /api/users/{id}", "PATCH /api/keys/{id}", "PATCH /api/tokens/{id}", "POST /api/transfer/import":
+			case "POST /api/password", "PUT /api/password", "PATCH /api/users/{id}", "PATCH /api/keys/{id}", "PATCH /api/tokens/{id}", "POST /api/transfer/import":
 				s.Auth.accessMu.Lock()
 				defer s.Auth.accessMu.Unlock()
 			default:
@@ -172,10 +173,12 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, &apiError{Status: http.StatusUnauthorized, Message: "Требуется вход в админку"})
 			return
 		}
-		if user.Role != store.RoleAdmin || r.Header.Get("X-Requested-With") == "" {
+		if user.ID != 0 || r.Header.Get("X-Requested-With") == "" {
 			s.fail(w, &apiError{Status: http.StatusForbidden, Message: "Недостаточно прав для смены пароля администратора"})
 			return
 		}
+		s.changePassword(w, r, user)
+		return
 	}
 	var req struct {
 		Password string `json:"password"`
@@ -191,6 +194,28 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request) {
 	value, err := s.Auth.Login(r.Context(), req.Password)
 	if err != nil {
 		httpx.JSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	SetCookie(w, r, value)
+	httpx.JSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) changeOwnPassword(w http.ResponseWriter, r *http.Request) {
+	s.changePassword(w, r, accountOf(r))
+}
+
+func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user store.User) {
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		Password        string `json:"password"`
+	}
+	if err := httpx.ReadJSON(w, r, &req, 64<<10); err != nil {
+		s.fail(w, &apiError{Status: http.StatusBadRequest, Message: "Не удалось разобрать запрос"})
+		return
+	}
+	value, err := s.Auth.changePassword(r.Context(), user, req.CurrentPassword, req.Password)
+	if err != nil {
+		s.fail(w, err)
 		return
 	}
 	SetCookie(w, r, value)
