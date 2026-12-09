@@ -184,3 +184,78 @@ func TestDashboardUserAccess(t *testing.T) {
 	req(bob, "GET", "/api/keys", "", 401)
 	req(login("bob"), "GET", "/api/users", "", 200)
 }
+
+func TestDashboardChangeOwnPassword(t *testing.T) {
+	a, _ := newConfigTestApp(t)
+	handler, root := settingsTestLogin(t, a)
+	const path = "/api/password"
+	const oldPassword = "fixture-password"
+	const newPassword = "новый-пароль"
+	req := func(cookie *http.Cookie, method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := settingsRequest(handler, method, path, body, cookie)
+		if w.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body)
+		}
+		return w
+	}
+	login := func(username, password string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		return req(nil, "POST", "/api/login", fmt.Sprintf(`{"username":%q,"password":%q}`, username, password), status)
+	}
+	change := fmt.Sprintf(`{"current_password":%q,"password":%q}`, oldPassword, newPassword)
+	req(nil, "PUT", path, change, 401)
+	noHeader := httptest.NewRequest("PUT", path, strings.NewReader(change))
+	noHeader.AddCookie(root)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, noHeader)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("request without X-Requested-With: %d %s", w.Code, w.Body)
+	}
+	req(root, "POST", "/api/users", `{"username":"alice","role":"user","password":"fixture-password"}`, 201)
+	req(root, "POST", "/api/users", `{"username":"operator","role":"admin","password":"fixture-password"}`, 201)
+	operator := login("operator", oldPassword, 200).Result().Cookies()[0]
+	req(operator, "POST", path, change, 403)
+	req(root, "POST", path, `{"password":"new-password"}`, 401)
+	for _, account := range []struct {
+		name string
+		role string
+	}{
+		{"alice", "user"},
+		{"operator", "admin"},
+		{"admin", "admin"},
+	} {
+		t.Run(account.name, func(t *testing.T) {
+			cookie := login(account.name, oldPassword, 200).Result().Cookies()[0]
+			for _, tc := range []struct {
+				body   string
+				status int
+			}{
+				{`{"current_password":"incorrect","password":"new-password"}`, 401},
+				{`{"current_password":"fixture-password","password":"short"}`, 400},
+				{`{"current_password":"fixture-password","password":"fixture-password"}`, 400},
+			} {
+				req(cookie, "PUT", path, tc.body, tc.status)
+			}
+			cookies := req(cookie, "PUT", path, change, 200).Result().Cookies()
+			if len(cookies) != 1 || cookies[0].Value == cookie.Value {
+				t.Fatal("password change did not renew the session cookie")
+			}
+			state := req(cookies[0], "GET", "/api/state", "", 200)
+			var session struct {
+				Authenticated bool   `json:"authenticated"`
+				Username      string `json:"username"`
+				Role          string `json:"role"`
+			}
+			if err := json.Unmarshal(state.Body.Bytes(), &session); err != nil || !session.Authenticated || session.Username != account.name || session.Role != account.role {
+				t.Fatalf("incorrect renewed session: %v, %s", err, state.Body)
+			}
+			req(cookie, "GET", "/api/keys", "", 401)
+			login(account.name, oldPassword, 401)
+			login(account.name, newPassword, 200)
+			if account.name != "admin" {
+				req(root, "GET", "/api/users", "", 200)
+			}
+		})
+	}
+}
