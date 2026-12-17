@@ -1,0 +1,8 @@
+# Учебный пример. Шлюз и Prometheus работают на одном компьютере.
+scrape_configs:
+  - job_name: naparnik-admin
+    scrape_interval: 5s
+    scrape_timeout: 4s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["127.0.0.1:47835"]

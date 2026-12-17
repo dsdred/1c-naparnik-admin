@@ -1,0 +1,17 @@
+- id: llm-pi-ai
+  config:
+    providers:
+      naparnik:
+        displayName: Naparnik
+        apiKeyEnv: ANTHROPIC_API_KEY
+        api: anthropic-messages
+        baseURL: http://127.0.0.1:47831
+        models:
+          - id: naparnik
+            name: Naparnik
+            contextWindow: 64000
+            maxTokens: 8192
+- id: agent-default-model
+  config:
+    provider: naparnik
+    model: naparnik

@@ -1,0 +1,8 @@
+model = "naparnik"
+model_provider = "naparnik"
+
+[model_providers.naparnik]
+name = "Naparnik"
+base_url = "http://127.0.0.1:47831/v1"
+env_key = "NAPARNIK_API_KEY"
+wire_api = "responses"

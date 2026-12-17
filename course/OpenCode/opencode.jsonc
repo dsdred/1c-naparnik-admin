@@ -1,0 +1,19 @@
+{
+  "providers": {
+    "naparnik": {
+      "name": "Напарник",
+      "env": [
+        "NAPARNIK_TOKEN"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:47831/v1"
+      },
+      "models": {
+        "naparnik": {
+          "name": "Напарник"
+        }
+      }
+    }
+  }
+}

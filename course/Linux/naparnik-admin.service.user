@@ -1,0 +1,14 @@
+[Unit]
+Description=Naparnik Admin (user service)
+
+[Service]
+Type=simple
+WorkingDirectory=%h/naparnik-admin
+ExecStart=%h/naparnik-admin/naparnik-admin -config %h/naparnik-admin/config.yaml serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
