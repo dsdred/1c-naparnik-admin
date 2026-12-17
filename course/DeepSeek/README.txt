@@ -1,4 +1,4 @@
-Урок 10. DeepSeek Harness через Naparnik Admin
+Урок 11. DeepSeek Harness через Naparnik Admin
 
 Проверено в PowerShell 7 с Node.js 26.13.1 и официальным пакетом
 @deepseek-ai/dsh версии 0.3.0-rc.3. Используйте шаблон именно из папки

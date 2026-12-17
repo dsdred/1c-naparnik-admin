@@ -8,11 +8,11 @@
 
 ## [Видеокурс для администратора](https://dsdred.github.io/1c-naparnik-admin/)
 
-**17 уроков · 34 минуты 16 секунд · Русская озвучка и субтитры**
+**18 уроков · 35 мин 45 сек · Русская озвучка и субтитры**
 
 **[▶ Смотреть курс в браузере](https://dsdred.github.io/1c-naparnik-admin/)** · [Уроки и памятки](course/README.md) · [Скачать проект с курсом (ZIP)](https://github.com/dsdred/1c-naparnik-admin/archive/refs/heads/main.zip)
 
-Начните с установки на [Windows](https://dsdred.github.io/1c-naparnik-admin/#start), [Linux](https://dsdred.github.io/1c-naparnik-admin/#linux) или [в Docker](https://dsdred.github.io/1c-naparnik-admin/#docker). Если шлюз уже работает, переходите к [настройке прав](https://dsdred.github.io/1c-naparnik-admin/#access), [выпуску токена](https://dsdred.github.io/1c-naparnik-admin/#token) и подключению [Cline](https://dsdred.github.io/1c-naparnik-admin/#cline), [OpenCode](https://dsdred.github.io/1c-naparnik-admin/#opencode), [Codex CLI](https://dsdred.github.io/1c-naparnik-admin/#codex) или [DeepSeek Harness](https://dsdred.github.io/1c-naparnik-admin/#dsh).
+Начните с установки на [Windows](https://dsdred.github.io/1c-naparnik-admin/#start), [Linux](https://dsdred.github.io/1c-naparnik-admin/#linux) или [в Docker](https://dsdred.github.io/1c-naparnik-admin/#docker). Для установки с готовым файлом проекта откройте [Docker Compose](https://dsdred.github.io/1c-naparnik-admin/#compose). Если шлюз уже работает, переходите к [настройке прав](https://dsdred.github.io/1c-naparnik-admin/#access), [выпуску токена](https://dsdred.github.io/1c-naparnik-admin/#token) и подключению [Cline](https://dsdred.github.io/1c-naparnik-admin/#cline), [OpenCode](https://dsdred.github.io/1c-naparnik-admin/#opencode), [Codex CLI](https://dsdred.github.io/1c-naparnik-admin/#codex) или [DeepSeek Harness](https://dsdred.github.io/1c-naparnik-admin/#dsh).
 
 Для просмотра без интернета распакуйте архив и откройте `course/index.html` в браузере.
 
@@ -97,6 +97,8 @@ cp config.example.yaml config.yaml
 Откройте <http://127.0.0.1:47830>, задайте пароль администратора, добавьте ключ Напарника (из <https://code.1c.ai>), выпустите токен — и подключайте IDE.
 
 ### Docker Compose
+
+[▶ Урок по Docker Compose](https://dsdred.github.io/1c-naparnik-admin/#compose) · [Команды запуска и обновления](course/Docker/Compose.txt)
 
 Для запуска достаточно Docker Compose и файла `compose.example.yaml`. По умолчанию Compose скачивает готовый образ `ghcr.io/dsdred/1c-naparnik-admin:latest` для Linux amd64 или arm64.
 

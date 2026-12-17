@@ -1,4 +1,4 @@
-Урок 09. Codex CLI через Naparnik Admin
+Урок 10. Codex CLI через Naparnik Admin
 
 Проверено на Windows с PowerShell 7 и Codex CLI 0.128.0.
 Нужны работающий шлюз, доступ к ключу и токен OpenAI Responses.

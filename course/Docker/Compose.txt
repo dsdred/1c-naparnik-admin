@@ -1,0 +1,54 @@
+Урок 05. Docker Compose
+
+Пример для Bash на машине с Docker Engine и Docker Compose. Выполняйте
+команды в одной папке. Для первого запуска используйте отдельный каталог.
+Если контейнер из урока 04 всё ещё занимает порты 47850 и 47851, остановите
+его перед запуском. Его том сохраняется. Compose создаст свой именованный
+том и не перенесёт данные из примера docker run автоматически.
+
+1. Проверьте Compose, создайте каталог и скачайте пример из релиза.
+
+docker compose version
+mkdir ~/naparnik-compose && cd ~/naparnik-compose
+curl -fLO https://raw.githubusercontent.com/dsdred/1c-naparnik-admin/v1.13.1/compose.example.yaml
+
+2. В новой папке создайте .env с тегом образа без префикса v.
+Если файл уже есть, измените строку NAPARNIK_VERSION в редакторе.
+
+printf '%s\n' 'NAPARNIK_VERSION=1.13.1' > .env
+docker compose -f compose.example.yaml config --images
+
+Ожидаемый образ — ghcr.io/dsdred/1c-naparnik-admin:1.13.1.
+Если вывод отличается, проверьте .env и переменную NAPARNIK_VERSION
+в окружении текущего терминала. Значение из окружения имеет приоритет.
+
+3. Запустите сервис, проверьте статус и ответ шлюза.
+
+docker compose -f compose.example.yaml up -d --wait --pull always
+docker compose -f compose.example.yaml ps
+curl -fsS http://127.0.0.1:47851/healthz
+
+Ожидается {"status":"ok","version":"1.13.1"}.
+Панель доступна с хоста Docker по адресу http://127.0.0.1:47850/
+Клиентам OpenAI укажите http://127.0.0.1:47851/v1.
+
+Если сервис не запустился, посмотрите журнал.
+
+docker compose -f compose.example.yaml logs --tail 50 naparnik-admin
+
+4. Для обновления сначала сделайте резервную копию. Смените тег в .env
+на опубликованную версию, проверьте итоговый образ через config --images
+и повторите команду up из шага 3. После запуска проверьте /healthz.
+
+5. Остановка с сохранением тома.
+
+docker compose -f compose.example.yaml down
+
+Повторите шаг 3 в том же проекте, чтобы подключить прежний том. В нём
+хранятся config.yaml, SQLite, журнал и мастер-ключ. По умолчанию в имя
+тома входит имя проекта Compose, которое обычно берётся из имени папки.
+Команда down --volumes удаляет именованный том вместе с данными.
+
+https://docs.docker.com/reference/cli/docker/compose/up/
+https://docs.docker.com/reference/cli/docker/compose/down/
+https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/
