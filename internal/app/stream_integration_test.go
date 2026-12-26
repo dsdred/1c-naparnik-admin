@@ -42,9 +42,16 @@ func newFixture(t *testing.T, mode string, packets ...string) *fixture {
 
 func newUpstreamFixture(t *testing.T, mode string, messages http.HandlerFunc) *fixture {
 	t.Helper()
+	return newFileFixture(t, mode, messages, nil)
+}
+
+func newFileFixture(t *testing.T, mode string, messages, attachments http.HandlerFunc) *fixture {
+	t.Helper()
 	f := &fixture{}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case attachments != nil && strings.HasPrefix(r.URL.Path, "/attachments"):
+			attachments(w, r)
 		case r.URL.Path == "/conversations":
 			fmt.Fprintf(w, `{"uuid":"dialog-%d"}`, f.conversations.Add(1))
 		case strings.HasSuffix(r.URL.Path, "/messages"):

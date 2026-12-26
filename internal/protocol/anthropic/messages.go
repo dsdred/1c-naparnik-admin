@@ -42,6 +42,12 @@ type message struct {
 }
 
 type block struct {
+	Source struct {
+		Type      string
+		MediaType string `json:"media_type"`
+		Data      string
+	} `json:"source"`
+	Title     string          `json:"title"`
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
 	ID        string          `json:"id"`
@@ -62,7 +68,7 @@ type tool struct {
 func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var req messagesRequest
-	if err := httpx.ReadJSON(w, r, &req, 0); err != nil {
+	if err := httpx.ReadJSON(w, r, &req, httpx.GatewayBodyLimit); err != nil {
 		h.writeError(w, nil, gateway.NewError(http.StatusBadRequest, "invalid_request_error", "Не удалось разобрать тело запроса: "+err.Error()))
 		return
 	}
@@ -270,11 +276,19 @@ func normalize(req *messagesRequest) (string, []gateway.Turn, []gateway.Tool, er
 		switch m.Role {
 		case "user":
 			var texts []string
+			var user gateway.Turn
 			for _, b := range blocks {
 				switch b.Type {
 				case "text", "":
 					if b.Text != "" {
 						texts = append(texts, b.Text)
+					}
+				case "image", "document":
+					if b.Source.Type != "base64" {
+						return "", nil, nil, gateway.NewError(400, "unsupported_content", "Ожидается source.type=base64")
+					}
+					if err := user.AddFile(b.Title, b.Source.MediaType, b.Source.Data); err != nil {
+						return "", nil, nil, err
 					}
 				case "tool_result":
 					content := textFrom(b.Content)
@@ -294,8 +308,8 @@ func normalize(req *messagesRequest) (string, []gateway.Turn, []gateway.Tool, er
 						"Шлюз принимает текстовые сообщения и клиентские инструменты; блок «"+b.Type+"» не поддерживается.")
 				}
 			}
-			if len(texts) > 0 {
-				turns = append(turns, gateway.Turn{Role: gateway.RoleUser, Text: strings.Join(texts, "\n")})
+			if len(texts) > 0 || len(user.Files) > 0 {
+				turns = append(turns, gateway.Turn{Role: gateway.RoleUser, Text: strings.Join(texts, "\n"), Files: user.Files})
 			}
 		case "assistant":
 			t := gateway.Turn{Role: gateway.RoleAssistant}

@@ -15,6 +15,7 @@ import (
 	"naparnikadmin/internal/gateway"
 	"naparnikadmin/internal/httpx"
 	"naparnikadmin/internal/naparnik"
+	"naparnikadmin/internal/protocol"
 	"naparnikadmin/internal/store"
 )
 
@@ -70,7 +71,7 @@ type chatTool struct {
 func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var req chatRequest
-	if err := httpx.ReadJSON(w, r, &req, 0); err != nil {
+	if err := httpx.ReadJSON(w, r, &req, httpx.GatewayBodyLimit); err != nil {
 		h.writeError(w, nil, gateway.NewError(http.StatusBadRequest, "invalid_json", "Не удалось разобрать тело запроса: "+err.Error()))
 		return
 	}
@@ -283,21 +284,18 @@ func normalizeChat(req *chatRequest) (string, []gateway.Turn, []gateway.Tool, er
 	var turns []gateway.Turn
 
 	for _, m := range req.Messages {
-		text, hasMedia, err := contentText(m.Content)
+		parsed, err := protocol.Content(m.Content, m.Role == "user")
 		if err != nil {
 			return "", nil, nil, err
 		}
-		if hasMedia {
-			return "", nil, nil, gateway.NewError(http.StatusBadRequest, "unsupported_content",
-				"Шлюз принимает только текстовые сообщения; вложения и изображения не поддерживаются.")
-		}
+		text := parsed.Text
 		switch m.Role {
 		case "system", "developer":
 			if text != "" {
 				system = append(system, text)
 			}
 		case "user":
-			turns = append(turns, gateway.Turn{Role: gateway.RoleUser, Text: text})
+			turns = append(turns, gateway.Turn{Role: gateway.RoleUser, Text: text, Files: parsed.Files})
 		case "assistant":
 			t := gateway.Turn{Role: gateway.RoleAssistant, Text: text}
 			for _, c := range m.ToolCalls {
@@ -348,41 +346,6 @@ func toNaparnikCall(c chatToolCall) naparnik.ToolCall {
 	call.Function.Name = c.Function.Name
 	call.Function.Arguments = c.Function.Arguments
 	return call
-}
-
-// contentText извлекает текст из content (строка или массив частей).
-func contentText(raw json.RawMessage) (string, bool, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", false, nil
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, false, nil
-	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", false, gateway.NewError(http.StatusBadRequest, "invalid_request_error", "Неизвестный формат content")
-	}
-	var b strings.Builder
-	hasMedia := false
-	for _, p := range parts {
-		switch p.Type {
-		case "text", "input_text", "output_text":
-			if b.Len() > 0 {
-				b.WriteString("\n")
-			}
-			b.WriteString(p.Text)
-		case "":
-			// часть без типа — считаем текстом
-			b.WriteString(p.Text)
-		default:
-			hasMedia = true
-		}
-	}
-	return b.String(), hasMedia, nil
 }
 
 func buildCompletion(model string, reply *gateway.Reply) map[string]any {

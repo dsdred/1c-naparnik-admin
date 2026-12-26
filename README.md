@@ -354,9 +354,38 @@ sum by (protocol, kind) (
 
 [Документация PromQL](https://prometheus.io/docs/prometheus/latest/querying/functions/)
 
+## Изображения и документы
+
+Передавайте файлы в сообщении пользователя. Шлюз сам загружает их в 1С, ждёт готовности и прикрепляет к вопросу. Для чтения вложений разрешите серверные инструменты `ReadResource` и `GrepResources` в настройках шлюза и ключа.
+
+| Протокол | Изображение | Документ |
+|---|---|---|
+| OpenAI Chat Completions | `image_url.url` с data URL | `file.filename` и `file.file_data` |
+| OpenAI Responses | `input_image` с полем `image_url` | `input_file` с полями `filename` и `file_data` |
+| Anthropic Messages | `image` | `document` |
+| Gemini | `inlineData` | `inlineData` |
+
+Для OpenAI используйте Base64 или data URL в `file_data`. Для Anthropic передайте `source` с полями `type: "base64"`, `media_type`, `data`. В Gemini укажите `mimeType` и `data`. Внешние URL и идентификаторы файлов других сервисов не поддерживаются.
+
+Пример тела `POST /v1/chat/completions` с файлом `hello.txt` в Base64.
+
+```json
+{
+  "model": "naparnik",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "text", "text": "Переведи содержимое файла на русский"},
+      {"type": "file", "file": {"filename": "hello.txt", "file_data": "SGVsbG8h"}}
+    ]
+  }]
+}
+```
+
+До 10 вложений на сообщение и 25 МБ на файл. Шлюз принимает до 48 МиБ на весь JSON с историей и Base64. 1С поддерживает PNG, JPEG, WebP, GIF, PDF, DOCX, XLSX, PPTX, исходники 1С и другие текстовые форматы. Загруженные файлы хранятся у 1С бессрочно и сохраняются после удаления диалога. [Форматы и условия хранения в документации 1С](https://code.1c.ai/public-api/)
+
 ## Ограничения
 
-- Только текст: изображения и вложения отклоняются с понятной ошибкой (API Напарника их не принимает).
 - `temperature`, `top_p`, `max_tokens`, `response_format` не передаются — движок Напарника их через публичный API не применяет. Поля принимаются и игнорируются, чтобы клиенты не падали.
 - Один процесс = одна база. Не запускайте два экземпляра на одном `data_dir`.
 

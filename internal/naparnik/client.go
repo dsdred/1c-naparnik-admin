@@ -131,11 +131,12 @@ type ToolResult struct {
 
 // MessageRequest — тело POST /conversations/{uuid}/messages.
 type MessageRequest struct {
-	ParentUUID *string `json:"parent_uuid"`
-	Role       string  `json:"role"`
-	Content    any     `json:"content"`
-	Tools      []Tool  `json:"tools,omitempty"`
-	NoGenerate bool    `json:"no_generate,omitempty"`
+	Attachments []AttachmentRef `json:"attachments,omitempty"`
+	ParentUUID  *string         `json:"parent_uuid"`
+	Role        string          `json:"role"`
+	Content     any             `json:"content"`
+	Tools       []Tool          `json:"tools,omitempty"`
+	NoGenerate  bool            `json:"no_generate,omitempty"`
 }
 
 // ToolCall — вызов инструмента из ответа ассистента.
@@ -227,6 +228,10 @@ func (c *Client) request(ctx context.Context, key, method, path string, body any
 		}
 		reader = bytes.NewReader(data)
 	}
+	return c.do(ctx, key, method, path, reader, "application/json", accept)
+}
+
+func (c *Client) do(ctx context.Context, key, method, path string, reader io.Reader, contentType, accept string) (*http.Response, error) {
 	base, timeout := c.settings()
 	if pinned, ok := ctx.Value(endpointKey{c}).(string); ok {
 		base = pinned
@@ -236,8 +241,8 @@ func (c *Client) request(ctx context.Context, key, method, path string, body any
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if reader != nil {
+		req.Header.Set("Content-Type", contentType)
 	}
 	if accept == "" {
 		accept = "application/json"
