@@ -61,3 +61,17 @@ func TestPinnedEndpointPreservesAnOngoingTurn(t *testing.T) {
 		}
 	}
 }
+
+func TestFaultFromBodyReadsAttachmentErrorObject(t *testing.T) {
+	fault := faultFromBody(409, []byte(`{"error":{"message":"Attachment is still processing","attachment_uuid":"3f2b","status":"processing"},"error_type":"attachment_not_ready"}`))
+	if fault.Code != "attachment_not_ready" || fault.Message != "Attachment is still processing" {
+		t.Fatalf("fault %+v", fault)
+	}
+}
+
+func TestFaultFromBodyKeepsValidationList(t *testing.T) {
+	fault := faultFromBody(422, []byte(`{"error":[{"type":"literal_error","loc":["body","role"],"msg":"Input should be user or tool"}],"error_type":"validation"}`))
+	if fault.Message != "body.role: Input should be user or tool" {
+		t.Fatalf("message %q", fault.Message)
+	}
+}

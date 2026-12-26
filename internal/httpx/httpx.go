@@ -143,6 +143,9 @@ func JSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+// GatewayBodyLimit allows a 25 MiB attachment plus Base64 and conversation history.
+const GatewayBodyLimit = 48 << 20
+
 // ReadJSON читает тело запроса в v, ограничивая размер и проверяя UTF-8.
 // Проверка важна на Windows: консольные клиенты часто отправляют cp1251,
 // и без неё в Напарника уходит «кракозябра» вместо текста.

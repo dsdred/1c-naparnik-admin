@@ -6,34 +6,21 @@ import (
 	"testing"
 
 	"naparnikadmin/internal/gateway"
+	"naparnikadmin/internal/protocol"
 )
 
 func TestContentTextString(t *testing.T) {
-	text, media, err := contentText(json.RawMessage(`"привет"`))
-	if err != nil || media || text != "привет" {
-		t.Fatalf("text=%q media=%v err=%v", text, media, err)
+	turn, err := protocol.Content(json.RawMessage(`"привет"`), true)
+	if err != nil || turn.Text != "привет" || len(turn.Files) != 0 {
+		t.Fatalf("turn=%v err=%v", turn, err)
 	}
 }
 
 func TestContentTextParts(t *testing.T) {
-	raw := json.RawMessage(`[{"type":"text","text":"раз"},{"type":"text","text":"два"}]`)
-	text, media, err := contentText(raw)
-	if err != nil || media {
-		t.Fatalf("err=%v media=%v", err, media)
-	}
-	if text != "раз\nдва" {
-		t.Fatalf("неверная склейка: %q", text)
-	}
-}
-
-func TestContentTextMedia(t *testing.T) {
-	raw := json.RawMessage(`[{"type":"text","text":"смотри"},{"type":"image_url","image_url":{"url":"http://x"}}]`)
-	_, media, err := contentText(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !media {
-		t.Fatal("вложение должно быть распознано")
+	raw := json.RawMessage(`[{"type":"text","text":"раз"},{"type":"text","text":"два"},{"type":"image_url","image_url":{"url":"data:image/png;base64,YQ=="}}]`)
+	turn, err := protocol.Content(raw, true)
+	if err != nil || turn.Text != "раз\nдва" || len(turn.Files) != 1 {
+		t.Fatalf("turn=%v err=%v", turn, err)
 	}
 }
 
@@ -80,7 +67,7 @@ func TestNormalizeChat(t *testing.T) {
 	}
 }
 
-func TestNormalizeChatRejectsMedia(t *testing.T) {
+func TestNormalizeChatRejectsRemoteMedia(t *testing.T) {
 	req := &chatRequest{Messages: []chatMessage{
 		{Role: "user", Content: json.RawMessage(`[{"type":"image_url","image_url":{"url":"http://x"}}]`)},
 	}}

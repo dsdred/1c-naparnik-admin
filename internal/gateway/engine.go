@@ -33,10 +33,12 @@ const (
 
 // Turn — один шаг истории в нормализованном виде.
 type Turn struct {
-	Role    string
-	Text    string
-	Calls   []naparnik.ToolCall
-	Results []naparnik.ToolResult
+	attachments []naparnik.AttachmentRef
+	Files       []File `json:",omitempty"`
+	Role        string
+	Text        string
+	Calls       []naparnik.ToolCall
+	Results     []naparnik.ToolResult
 }
 
 // Tool — клиентский инструмент.
@@ -50,7 +52,7 @@ type Tool struct {
 // её сохраняем в журнале, чтобы видеть, что именно спрашивали.
 func LastUserText(turns []Turn) string {
 	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].Role == RoleUser && strings.TrimSpace(turns[i].Text) != "" {
+		if turns[i].Role == RoleUser && (strings.TrimSpace(turns[i].Text) != "" || len(turns[i].Files) > 0) {
 			return turns[i].Text
 		}
 	}
@@ -457,11 +459,7 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 			parent = &p
 		}
 	case newConversation:
-		defaults := cfg.Conversation
-		conversation, err = e.client.CreateConversation(ctx, in.Key, defaults.UI, defaults.Programming, defaults.Comments)
-		if err != nil {
-			return nil, err
-		}
+		// Создаём диалог после успешной обработки файлов.
 	case haveAnchor:
 		conversation = anchor.Conversation
 		if anchor.Parent != "" {
@@ -518,6 +516,16 @@ func (e *Engine) executeLocked(ctx context.Context, in Input, sessionKey string,
 		groups = recovered.remaining
 	}
 
+	if err := e.prepareAttachments(ctx, in.Key, groups); err != nil {
+		return nil, err
+	}
+	if newConversation {
+		defaults := cfg.Conversation
+		conversation, err = e.client.CreateConversation(ctx, in.Key, defaults.UI, defaults.Programming, defaults.Comments)
+		if err != nil {
+			return nil, err
+		}
+	}
 	reply := &Reply{}
 	var lastUUID string
 
@@ -823,6 +831,7 @@ func (e *Engine) send(ctx context.Context, key, conversation string, parent *str
 	default:
 		body.Role = RoleUser
 		body.Content = t.Text
+		body.Attachments = t.attachments
 		if len(tools) > 0 && t.Role == RoleUser {
 			body.Tools = tools
 		}
@@ -869,14 +878,14 @@ func groupTurns(turns []Turn) []Turn {
 		if t.Role == RoleAssistant {
 			chunk = assistantAsText(t)
 		}
-		if chunk == "" {
+		if chunk == "" && len(t.Files) == 0 {
 			continue
 		}
-		if n := len(out); n > 0 && out[n-1].Role == RoleUser {
+		if n := len(out); n > 0 && out[n-1].Role == RoleUser && len(t.Files) == 0 {
 			out[n-1].Text = strings.TrimSpace(out[n-1].Text + "\n\n" + chunk)
 			continue
 		}
-		out = append(out, Turn{Role: RoleUser, Text: chunk})
+		out = append(out, Turn{Role: RoleUser, Text: chunk, Files: slices.Clone(t.Files)})
 	}
 	return out
 }
@@ -936,7 +945,7 @@ func scopedSessionKey(scope, sessionKey string) string {
 // засевается без генерации, а по последней реплике генерируется ответ.
 func splitLastUser(turns []Turn) (seed, last []Turn) {
 	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].Role == RoleUser && strings.TrimSpace(turns[i].Text) != "" {
+		if turns[i].Role == RoleUser && (strings.TrimSpace(turns[i].Text) != "" || len(turns[i].Files) > 0) {
 			return turns[:i], turns[i:]
 		}
 	}
@@ -1048,6 +1057,9 @@ func conversationGone(err error) bool {
 // по нему sticky-сессия понимает, что клиент начал новый чат.
 func fingerprintOf(turns []Turn) string {
 	for _, t := range turns {
+		if t.Role == RoleUser && len(t.Files) > 0 {
+			return turnDigest([]Turn{t})
+		}
 		if t.Role == RoleUser && strings.TrimSpace(t.Text) != "" {
 			sum := sha256.Sum256([]byte(strings.TrimSpace(t.Text)))
 			return hex.EncodeToString(sum[:8])

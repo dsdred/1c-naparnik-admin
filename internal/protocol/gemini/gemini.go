@@ -61,6 +61,12 @@ type declaration struct {
 	Parameters  any    `json:"parameters"`
 }
 
+type blob struct {
+	MIME      string `json:"mimeType"`
+	MimeSnake string `json:"mime_type"`
+	Data      string `json:"data"`
+	Name      string `json:"displayName"`
+}
 type part struct {
 	Text         string `json:"text"`
 	FunctionCall *struct {
@@ -73,7 +79,10 @@ type part struct {
 		Name     string          `json:"name"`
 		Response json.RawMessage `json:"response"`
 	} `json:"functionResponse"`
-	InlineData any `json:"inlineData"`
+	InlineData  *blob           `json:"inlineData"`
+	InlineSnake *blob           `json:"inline_data"`
+	FileData    json.RawMessage `json:"fileData"`
+	FileSnake   json.RawMessage `json:"file_data"`
 }
 
 // Handle обслуживает POST /v1beta/models/{model}:generateContent и :streamGenerateContent.
@@ -86,7 +95,7 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req generateRequest
-	if err := httpx.ReadJSON(w, r, &req, 0); err != nil {
+	if err := httpx.ReadJSON(w, r, &req, httpx.GatewayBodyLimit); err != nil {
 		h.writeError(w, nil, gateway.NewError(http.StatusBadRequest, "INVALID_ARGUMENT", "Не удалось разобрать тело запроса: "+err.Error()))
 		return
 	}
@@ -219,6 +228,7 @@ func (h *Handler) normalize(tokenID int64, session string, req *generateRequest)
 		switch role {
 		case "user", "function":
 			var texts []string
+			var user gateway.Turn
 			for _, p := range c.Parts {
 				switch {
 				case p.Text != "":
@@ -246,13 +256,23 @@ func (h *Handler) normalize(tokenID int64, session string, req *generateRequest)
 					appendTurn(gateway.Turn{Role: gateway.RoleTool, Results: []naparnik.ToolResult{{
 						ToolCallID: callID, Status: "ok", Content: payload,
 					}}})
-				case p.InlineData != nil:
-					return nil, nil, gateway.NewError(http.StatusBadRequest, "INVALID_ARGUMENT",
-						"Шлюз принимает только текст; вложения не поддерживаются.")
+				case p.InlineData != nil || p.InlineSnake != nil:
+					data := p.InlineData
+					if data == nil {
+						data = p.InlineSnake
+					}
+					if data.MIME == "" {
+						data.MIME = data.MimeSnake
+					}
+					if err := user.AddFile(data.Name, data.MIME, data.Data); err != nil {
+						return nil, nil, err
+					}
+				case p.FileData != nil || p.FileSnake != nil:
+					return nil, nil, gateway.NewError(400, "unsupported_content", "Передайте файл через inlineData")
 				}
 			}
-			if len(texts) > 0 {
-				appendTurn(gateway.Turn{Role: gateway.RoleUser, Text: strings.Join(texts, "\n")})
+			if len(texts) > 0 || len(user.Files) > 0 {
+				appendTurn(gateway.Turn{Role: gateway.RoleUser, Text: strings.Join(texts, "\n"), Files: user.Files})
 			}
 		case "model", "assistant":
 			t := gateway.Turn{Role: gateway.RoleAssistant}

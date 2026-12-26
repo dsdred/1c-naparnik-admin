@@ -15,6 +15,7 @@ import (
 	"naparnikadmin/internal/gateway"
 	"naparnikadmin/internal/httpx"
 	"naparnikadmin/internal/naparnik"
+	"naparnikadmin/internal/protocol"
 	"naparnikadmin/internal/store"
 )
 
@@ -56,7 +57,7 @@ type inputItem struct {
 func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	var req responsesRequest
-	if err := httpx.ReadJSON(w, r, &req, 0); err != nil {
+	if err := httpx.ReadJSON(w, r, &req, httpx.GatewayBodyLimit); err != nil {
 		h.writeError(w, nil, gateway.NewError(http.StatusBadRequest, "invalid_request_error", "Не удалось разобрать тело запроса: "+err.Error()))
 		return
 	}
@@ -250,13 +251,14 @@ func normalize(req *responsesRequest) ([]gateway.Turn, []gateway.Tool, error) {
 			for _, it := range items {
 				switch it.Type {
 				case "message", "":
-					text, err := contentText(it.Content)
+					parsed, err := protocol.Content(it.Content, it.Role == "user" || it.Role == "")
+					text := parsed.Text
 					if err != nil {
 						return nil, nil, err
 					}
 					switch it.Role {
 					case "user", "":
-						turns = append(turns, gateway.Turn{Role: gateway.RoleUser, Text: text})
+						turns = append(turns, gateway.Turn{Role: gateway.RoleUser, Text: text, Files: parsed.Files})
 					case "assistant":
 						turns = append(turns, gateway.Turn{Role: gateway.RoleAssistant, Text: text})
 					case "system", "developer":
@@ -282,37 +284,6 @@ func normalize(req *responsesRequest) ([]gateway.Turn, []gateway.Tool, error) {
 		tools = append(tools, gateway.Tool{Name: t.Name, Description: t.Description, Schema: t.Parameters})
 	}
 	return turns, tools, nil
-}
-
-func contentText(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", nil
-	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return s, nil
-	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", gateway.NewError(http.StatusBadRequest, "invalid_request_error", "Неизвестный формат content")
-	}
-	var b strings.Builder
-	for _, p := range parts {
-		switch p.Type {
-		case "input_text", "output_text", "text", "":
-			if b.Len() > 0 {
-				b.WriteString("\n")
-			}
-			b.WriteString(p.Text)
-		default:
-			return "", gateway.NewError(http.StatusBadRequest, "unsupported_content",
-				"Шлюз принимает только текстовые сообщения; вложения не поддерживаются.")
-		}
-	}
-	return b.String(), nil
 }
 
 func responseOutput(reply *gateway.Reply, itemID string) []map[string]any {
