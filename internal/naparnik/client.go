@@ -303,6 +303,18 @@ func errText(raw json.RawMessage) string {
 		}
 		return strings.Join(parts, "; ")
 	}
+	var obj struct {
+		Message string `json:"message"`
+		Msg     string `json:"msg"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		if msg := strings.TrimSpace(obj.Message); msg != "" {
+			return msg
+		}
+		if msg := strings.TrimSpace(obj.Msg); msg != "" {
+			return msg
+		}
+	}
 	return string(raw)
 }
 

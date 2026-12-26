@@ -1,6 +1,6 @@
 # 1С:Напарник разработчика — публичный API (бета)
 
-Справочник составлен по официальной документации <https://code.1c.ai/public-api/> (снято 25.11.2026, статус — бета-версия с 01.12.2026).
+Справочник составлен по официальной документации <https://code.1c.ai/public-api/> (снято 25.11.2026, статус — бета-версия с 01.12.2026; раздел вложений сверен с контрактом v1.1 от 18.12.2026).
 
 - Базовый адрес: `https://code.1c.ai`
 - Все пути ниже — относительно базового адреса
@@ -245,10 +245,31 @@ Query-параметр `branch` (опционально): по умолчани�
 
 С версии 1.1 от 18.12.2026 пользователь может приложить к сообщению до 10 файлов размером до 25 МБ каждый. На ключ разрешено 60 загрузок за 5 минут. [Официальное описание](https://code.1c.ai/public-api/)
 
-1. Отправьте файл через `POST /public/v1/attachments?wait=true` в поле `file` формы `multipart/form-data`.
+1. Отправьте файл через `POST /public/v1/attachments?wait=true` в поле `file` формы `multipart/form-data`. Тип файла 1С определяет по расширению имени, а не по заголовку браузера. Если расширение неизвестно, берётся `Content-Type`; если и он не поддержан — `415 unsupported_media_type`.
 2. Сервер ждёт до 60 секунд. При `uploaded` или `processing` опрашивайте `GET /public/v1/attachments/{uuid}` каждые 2–5 секунд. Статус `failed` означает ошибку обработки.
 3. Для `ready` добавьте в сообщение поле `"attachments": [{"uuid": "<uuid>"}]`. Используйте тот же ключ. Повторная загрузка одинаковых данных может вернуть прежний UUID, поэтому исключите дубликаты из списка.
-4. Подтвердите серверные вызовы чтения и поиска через `role: "tool"` со статусом `accepted` и идентификатором вызова. Укажите UUID сообщения ассистента в `parent_uuid`.
+4. Подтвердите серверные вызовы `ReadResource` и `GrepResources` через `role: "tool"` со статусом `accepted` и идентификатором вызова. Укажите UUID сообщения ассистента в `parent_uuid`. `ReadResource` читает файл по адресу `attachment://<uuid>`, `GrepResources` ищет текст во вложениях.
+
+Сразу после прикрепления модель знает только имя файла, тип и число строк. Содержимое она читает этими инструментами.
+
+| Группа | Расширения |
+|---|---|
+| Текст и данные | `.txt .md .markdown .log .out .err .json .jsonl .xml .yaml .yml .csv .tsv` |
+| Конфиги | `.ini .cfg .conf .toml .properties .env` |
+| Код | `.py .pyi .js .mjs .cjs .ts .tsx .jsx .html .htm .css .scss .less .sh .bash .zsh .c .h .cpp .cc .cxx .hpp .hh .java .go .rs .rb .php .swift .kt .scala .sql` |
+| Исходники 1С | `.bsl .xbsl .mdo .form .dcs .rights .os` |
+| Документы | `.pdf .docx .xlsx .pptx` |
+| Изображения | `.png .jpg .jpeg .webp .gif` |
+
+| HTTP | `error_type` | Когда |
+|---|---|---|
+| 409 | `attachment_not_ready` | Статус не `ready` |
+| 413 | `file_too_large` | Файл больше 25 МБ |
+| 415 | `unsupported_media_type` | Формат не поддержан |
+| 422 | `too_many_attachments` | Больше 10 вложений в сообщении |
+| 422 | `attachment_processing_failed` | Разбор файла завершился ошибкой |
+
+У `attachment_not_ready` и `attachment_processing_failed` поле `error` — объект `{message, attachment_uuid, status}`. У остальных ошибок вложений `error` — строка.
 
 Для скачивания оригинала служит `GET /public/v1/attachments/{uuid}/binary`. Параметр `processed=true` запрашивает извлечённый текст или обработанное изображение.
 
@@ -381,15 +402,22 @@ Query-параметр `branch` (опционально): по умолчани�
 }
 ```
 
+Поле `error` обычно строка. У `attachment_not_ready` и `attachment_processing_failed` это объект `{message, attachment_uuid, status}`.
+
 | HTTP | `error_type` | Когда |
 |---|---|---|
 | 401 | `no_token` / `invalid_token` / `token_not_found` | Отсутствует или невалиден API-ключ |
 | 402 | `budget_exceeded` | Исчерпан бюджетный лимит (5-часовое окно или неделя) |
 | 402 | `no_active_tariff` | У токена нет активной опции и замена не найдена |
-| 403 | `access_denied` / `user_conversation_conflict` | Нет доступа (в том числе к чужому диалогу) |
-| 404 | `resource_not_found` | Диалог или сообщение не существует |
+| 403 | `access_denied` / `user_conversation_conflict` | Нет доступа (в том числе к чужому диалогу или вложению) |
+| 404 | `resource_not_found` | Диалог, сообщение или вложение не существует |
 | 409 | `conflict` | Несовместимое состояние (например, генерация уже идёт) |
+| 409 | `attachment_not_ready` | Вложение ещё обрабатывается |
+| 413 | `file_too_large` | Файл больше 25 МБ |
+| 415 | `unsupported_media_type` | Формат вложения не поддержан |
 | 422 | `validation` | Ошибка валидации тела запроса или enum |
+| 422 | `too_many_attachments` | Больше 10 вложений в сообщении |
+| 422 | `attachment_processing_failed` | Обработка вложения завершилась ошибкой |
 | 424 | `insufficient_context` | Недостаточно данных для генерации названия |
 | 429 | `rate_limit_exceeded` | Превышен технический rate-limit |
 | 500 | `internal` / `connection` / `database` / `llm` | Внутренняя ошибка; `llm` — недоступность LLM/зависимостей |

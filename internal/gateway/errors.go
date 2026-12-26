@@ -76,6 +76,16 @@ func humanMessage(f *naparnik.Fault) string {
 		return "Напарник ещё обрабатывает запрос в этом диалоге."
 	case "insufficient_context":
 		return "Напарнику не хватает контекста для этой операции."
+	case "file_too_large":
+		return "Размер файла превышает 25 МБ."
+	case "unsupported_media_type":
+		return "Напарник не поддерживает формат этого файла."
+	case "too_many_attachments":
+		return "До 10 вложений на сообщение."
+	case "attachment_not_ready":
+		return "Напарник ещё обрабатывает файл. Повторите запрос позже."
+	case "attachment_processing_failed":
+		return "Напарник не смог обработать файл."
 	}
 	if strings.TrimSpace(f.Message) == "" {
 		return "Ошибка Напарника (" + f.Code + ")"
